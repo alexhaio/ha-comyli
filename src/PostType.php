@@ -8,6 +8,9 @@ defined('ABSPATH') or die('Nope.');
  * Includes the backend UI for creating and configuring tables.
  */
 class PostType {
+    public const META_CAPABILITY_VIEW = '_comyli_capability_view';
+    public const META_CAPABILITY_EDIT = '_comyli_capability_edit';
+
     private Config $config;
 
     /** @var array<int, int>|null */
@@ -41,6 +44,8 @@ class PostType {
             wp_enqueue_script('codejar-js', $url . 'sql-admin/assets/codejar.js', [], $ver, true);
             wp_enqueue_script('prism-js', $url . 'sql-admin/assets/prism.min.js', [], $ver, true);
             wp_enqueue_script('prism-sql-js', $url . 'sql-admin/assets/prism-sql.min.js', ['prism-js'], $ver, true);
+            wp_enqueue_style('select2', $url . 'select2/select2.min.css', [], '4.0.13');
+            wp_enqueue_script('select2', $url . 'select2/select2.min.js', ['jquery'], '4.0.13', true);
         }
     }
 
@@ -246,7 +251,43 @@ class PostType {
         $this->renderRow('listTables', 'Verf&uuml;gbare Tabellen auflisten', 'checkbox', $data);
         $this->renderRow('csvExport', 'CSV-Export m&ouml;glich', 'checkbox', $data);
         $this->renderRow('showTypes', 'Typen anzeigen', 'checkbox', $data);
-        
+
+        $systemCaps = class_exists(QueryManager::class) ? QueryManager::get_all_system_capabilities() : ['read', 'edit_posts', 'manage_options'];
+        $currentViewCap = (string)($data['capability_view'] ?? '');
+        $currentEditCap = (string)($data['capability_edit'] ?? '');
+        ?>
+        <tr>
+            <th scope="row"><label for="comyli_capability_view">Berechtigung: Anzeigen (Capability)</label></th>
+            <td>
+                <select id="comyli_capability_view" name="comyli_capability_view" class="comyli-cap-select2" style="width:100%; min-width:320px;">
+                    <option value="" <?php selected($currentViewCap, ''); ?>>— Keine Capability (Jeder darf ansehen) —</option>
+                    <?php if ($currentViewCap !== '' && !in_array($currentViewCap, $systemCaps, true)): ?>
+                        <option value="<?php echo esc_attr($currentViewCap); ?>" selected><?php echo esc_html($currentViewCap); ?> (Benutzerdefiniert)</option>
+                    <?php endif; ?>
+                    <?php foreach ($systemCaps as $cap): ?>
+                        <option value="<?php echo esc_attr($cap); ?>" <?php selected($currentViewCap, $cap); ?>><?php echo esc_html($cap); ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <p class="description">Erforderliche Capability zum Anzeigen dieser Tabelle. Bleibt das Feld leer, kann jeder (auch ohne spezielle Berechtigung oder Anmeldung) die Tabelle ansehen.</p>
+            </td>
+        </tr>
+        <tr>
+            <th scope="row"><label for="comyli_capability_edit">Berechtigung: Bearbeiten (Capability)</label></th>
+            <td>
+                <select id="comyli_capability_edit" name="comyli_capability_edit" class="comyli-cap-select2" style="width:100%; min-width:320px;">
+                    <option value="" <?php selected($currentEditCap, ''); ?>>— Standard (edit_posts) —</option>
+                    <?php if ($currentEditCap !== '' && !in_array($currentEditCap, $systemCaps, true)): ?>
+                        <option value="<?php echo esc_attr($currentEditCap); ?>" selected><?php echo esc_html($currentEditCap); ?> (Benutzerdefiniert)</option>
+                    <?php endif; ?>
+                    <?php foreach ($systemCaps as $cap): ?>
+                        <option value="<?php echo esc_attr($cap); ?>" <?php selected($currentEditCap, $cap); ?>><?php echo esc_html($cap); ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <p class="description">Optionale Capability für Schreib-/Löschvorgänge (sofern „Bearbeitbar“ aktiviert ist). Standard: <code>edit_posts</code>.</p>
+            </td>
+        </tr>
+        <?php
+
         echo "</tbody></table>";
 
         echo "<script>
@@ -260,6 +301,26 @@ class PostType {
                 }
                 $('#comyli_use_wp_db').on('change', toggleDbFields);
                 toggleDbFields();
+
+                if (typeof $.fn.select2 !== 'undefined') {
+                    $('#comyli_capability_view').select2({
+                        placeholder: { id: '', text: '— Keine Capability (Jeder darf ansehen) —' },
+                        allowClear: true,
+                        tags: true,
+                        width: 'resolve'
+                    }).on('select2:clear', function() {
+                        $(this).val('').trigger('change');
+                    });
+
+                    $('#comyli_capability_edit').select2({
+                        placeholder: { id: '', text: '— Standard (edit_posts) —' },
+                        allowClear: true,
+                        tags: true,
+                        width: 'resolve'
+                    }).on('select2:clear', function() {
+                        $(this).val('').trigger('change');
+                    });
+                }
             });
         </script>";
     }
@@ -330,8 +391,10 @@ class PostType {
             'primaryEdit' => isset($_POST['comyli_primaryEdit']) ? 1 : 0,
             'listQueries' => isset($_POST['comyli_listQueries']) ? 1 : 0,
             'listTables'  => isset($_POST['comyli_listTables']) ? 1 : 0,
-            'csvExport'   => isset($_POST['comyli_csvExport']) ? 1 : 0,
-            'showTypes'   => isset($_POST['comyli_showTypes']) ? 1 : 0,
+            'csvExport'       => isset($_POST['comyli_csvExport']) ? 1 : 0,
+            'showTypes'       => isset($_POST['comyli_showTypes']) ? 1 : 0,
+            'capability_view' => isset($_POST['comyli_capability_view']) ? trim(sanitize_text_field(wp_unslash((string)$_POST['comyli_capability_view']))) : '',
+            'capability_edit' => isset($_POST['comyli_capability_edit']) ? trim(sanitize_text_field(wp_unslash((string)$_POST['comyli_capability_edit']))) : '',
         ];
 
         $rawCss = isset($_POST['comyli_custom_css']) ? wp_unslash($_POST['comyli_custom_css']) : '';

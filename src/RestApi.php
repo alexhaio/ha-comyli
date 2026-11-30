@@ -192,7 +192,7 @@ class RestApi {
 
         if ($queryToCheck === '' && class_exists(Permissions::class)) {
             foreach ($tablesArr as $tblCheck) {
-                if ($tblCheck !== '' && !Permissions::can_view_table($tblCheck)) {
+                if ($tblCheck !== '' && !Permissions::can_view_table($tblCheck, $postId ?: null)) {
                     return [];
                 }
             }
@@ -201,7 +201,7 @@ class RestApi {
         $activeTbl = (string)($config['table'] ?: $config['stdTbl']);
         $canEditPerm = true;
         if ($activeTbl !== '' && class_exists(Permissions::class)) {
-            $canEditPerm = Permissions::can_edit_table($activeTbl);
+            $canEditPerm = Permissions::can_edit_table($activeTbl, $postId ?: null);
         }
         $explicitEditFalse = array_key_exists('edit', $ctxData) && empty($ctxData['edit']);
 
@@ -367,7 +367,8 @@ class RestApi {
             if ($tblClean === '' || (!empty($allowedTables) && !in_array($tblClean, $allowedTables, true))) {
                 return new \WP_REST_Response(['error' => 'Ungültige Tabelle für Kontext.'], 403);
             }
-            if (!Permissions::can_view_table($tblClean)) {
+            $tblId = (int)($ctxData['comyli_id'] ?? 0);
+            if (!Permissions::can_view_table($tblClean, $tblId ?: null)) {
                 return new \WP_REST_Response(['error' => 'Keine Berechtigung für diese Tabelle.'], 403);
             }
             $contextKey = 'tbl:' . $comyliId . ':' . $tblClean;
@@ -460,11 +461,12 @@ class RestApi {
         }
 
         $table = (string)$resolved['_resolved_table'];
+        $tblId = (int)($resolved['comyli_id'] ?? 0);
         $method = $request->get_method();
         if ($method === 'GET') {
-            return Permissions::can_view_table($table);
+            return Permissions::can_view_table($table, $tblId ?: null);
         }
-        return Permissions::can_edit_table($table);
+        return Permissions::can_edit_table($table, $tblId ?: null);
     }
 
     /**
@@ -590,7 +592,8 @@ class RestApi {
         }
 
         $method = $request->get_method();
-        $canEditPerm = Permissions::can_edit_table($table);
+        $tblId = (int)($resolved['comyli_id'] ?? 0);
+        $canEditPerm = Permissions::can_edit_table($table, $tblId ?: null);
 
         // Apply declarative JSON config & filters (access_rules, visible_columns, readonly, valueH, postOverride)
         $config = array_merge($this->pluginConfig->plugin, $resolved);

@@ -61,10 +61,14 @@ class Permissions {
     /**
      * Checks if current user can view a given table.
      *
-     * @param string $tableName Table name.
+     * Configured `comyli` tables without an explicit `_comyli_capability_view` are accessible
+     * to all users (including guests). Unconfigured raw table names fall back to `'read'`.
+     *
+     * @param string   $tableName Table name.
+     * @param int|null $tableId   Optional CoMyLi table post ID.
      * @return bool
      */
-    public static function can_view_table(string $tableName): bool {
+    public static function can_view_table(string $tableName, ?int $tableId = null): bool {
         if (!function_exists('current_user_can')) {
             return true;
         }
@@ -73,17 +77,31 @@ class Permissions {
             return true;
         }
 
-        $requiredCap = apply_filters("comyli_cap_table_view_{$tableName}", 'read');
-        return current_user_can($requiredCap);
+        $defaultCap = 'read';
+        if (class_exists(__NAMESPACE__ . '\\ConnectionManager')) {
+            $lookup = ($tableId !== null && $tableId > 0) ? $tableId : $tableName;
+            $tableConfig = ConnectionManager::resolve_table_config($lookup, true);
+            if ($tableConfig !== null) {
+                $defaultCap = trim((string)($tableConfig['capability_view'] ?? ''));
+            }
+        }
+
+        $requiredCap = apply_filters("comyli_cap_table_view_{$tableName}", $defaultCap);
+        if ($requiredCap === '' || $requiredCap === null) {
+            return true;
+        }
+
+        return current_user_can((string)$requiredCap);
     }
 
     /**
      * Checks if current user can edit/modify a given table.
      *
-     * @param string $tableName Table name.
+     * @param string   $tableName Table name.
+     * @param int|null $tableId   Optional CoMyLi table post ID.
      * @return bool
      */
-    public static function can_edit_table(string $tableName): bool {
+    public static function can_edit_table(string $tableName, ?int $tableId = null): bool {
         if (!function_exists('current_user_can')) {
             return true;
         }
@@ -92,8 +110,24 @@ class Permissions {
             return true;
         }
 
-        $requiredCap = apply_filters("comyli_cap_table_edit_{$tableName}", 'edit_posts');
-        return current_user_can($requiredCap);
+        $defaultCap = 'edit_posts';
+        if (class_exists(__NAMESPACE__ . '\\ConnectionManager')) {
+            $lookup = ($tableId !== null && $tableId > 0) ? $tableId : $tableName;
+            $tableConfig = ConnectionManager::resolve_table_config($lookup, true);
+            if ($tableConfig !== null) {
+                $configuredEditCap = trim((string)($tableConfig['capability_edit'] ?? ''));
+                if ($configuredEditCap !== '') {
+                    $defaultCap = $configuredEditCap;
+                }
+            }
+        }
+
+        $requiredCap = apply_filters("comyli_cap_table_edit_{$tableName}", $defaultCap);
+        if ($requiredCap === '' || $requiredCap === null) {
+            return true;
+        }
+
+        return current_user_can((string)$requiredCap);
     }
 }
 

@@ -373,7 +373,7 @@ class Shortcode {
         }
         if ($queryToCheck === '' && class_exists(Permissions::class)) {
             foreach ($tablesToCheck as $tblCheck) {
-                if ($tblCheck !== '' && !Permissions::can_view_table($tblCheck)) {
+                if ($tblCheck !== '' && !Permissions::can_view_table($tblCheck, $postId ?: null)) {
                     return '<div class="comyli-error">Keine Berechtigung zum Anzeigen dieser Tabelle.</div>';
                 }
             }
@@ -382,7 +382,7 @@ class Shortcode {
         $activeTableForPerm = (string)($config['table'] ?: $config['stdTbl']);
         $canEditPerm = true;
         if ($activeTableForPerm !== '' && class_exists(Permissions::class)) {
-            $canEditPerm = Permissions::can_edit_table($activeTableForPerm);
+            $canEditPerm = Permissions::can_edit_table($activeTableForPerm, $postId ?: null);
         }
 
         if ($explicitEditFalse || !$canEditPerm) {
