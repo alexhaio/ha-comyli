@@ -488,6 +488,20 @@ COMYLI.isReady = true;
 				}
 			});
 		});
+
+		scope.querySelectorAll('select.comyli-fk-select2').forEach(function (select) {
+			if (select.dataset.comyliFkSelect2Init) return;
+			select.dataset.comyliFkSelect2Init = '1';
+			$(select).select2({
+				allowClear: true,
+				placeholder: { id: '', text: '— Keine Auswahl —' },
+				width: '100%'
+			}).on('select2:select select2:clear', function () {
+				if (this.closest('.formEdit')) {
+					this.dispatchEvent(new CustomEvent('change', { bubbles: true, detail: { userAction: true } }));
+				}
+			});
+		});
 	};
 
 	COMYLI.initResizeHandles = function (root) {

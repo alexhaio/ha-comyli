@@ -168,22 +168,33 @@ class ConfigResolver {
                     continue;
                 }
 
-                $mode = ($fkDef['mode'] ?? 'input') === 'suggestion' ? 'suggestion' : 'input';
+                $rawMode = (string)($fkDef['mode'] ?? 'input');
+                $mode = in_array($rawMode, ['input', 'suggestion', 'select', 'select2'], true) ? $rawMode : 'input';
                 $listKey = !empty($fkDef['list_key']) ? (string)$fkDef['list_key'] : $colName;
                 $source = $fkDef['source'] ?? 'sql';
 
                 if ($source === 'sql') {
                     $query = (string)($fkDef['query'] ?? '');
                     if (!empty($query)) {
-                        // If suggestion mode or complex query requiring immediate resolution
-                        if ($mode === 'suggestion' || str_contains(strtoupper($query), ' JOIN ') || str_contains(strtoupper($query), ' WHERE ') || str_contains(strtoupper($query), ' GROUP BY ')) {
+                        // If select/select2/suggestion mode or complex query requiring immediate resolution
+                        if (
+                            in_array($mode, ['suggestion', 'select', 'select2'], true)
+                            || str_contains(strtoupper($query), ' JOIN ')
+                            || str_contains(strtoupper($query), ' WHERE ')
+                            || str_contains(strtoupper($query), ' GROUP BY ')
+                        ) {
                             if ($mysqli instanceof \mysqli) {
                                 $res = $mysqli->query($query);
                                 $items = [];
                                 if ($res) {
                                     while ($r = $res->fetch_row()) {
                                         if (isset($r[0])) {
-                                            $items[] = (string)$r[0];
+                                            $val = (string)$r[0];
+                                            $label = (isset($r[1]) && $r[1] !== null) ? (string)$r[1] : $val;
+                                            $items[] = [
+                                                'value' => $val,
+                                                'label' => $label,
+                                            ];
                                         }
                                     }
                                 }

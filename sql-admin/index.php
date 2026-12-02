@@ -158,7 +158,7 @@ class ConfigHandler {
 
     public function __construct(array $override = []) {
         $defaults = [
-            'version' => 30604,
+            'version' => 30605,
             'sqlLogDuration' => 60 * 60 * 24 * 7,
             'path' => [
                 'codejar' => 'assets/codejar.js',
@@ -611,6 +611,8 @@ class HtmlRenderer {
     private ConfigHandler $config;
     private Database $db;
     private string $uid = '';
+    /** @var array<string, array<int, array{value: string, label: string}>> */
+    private array $fkOptionsCache = [];
 
     public function __construct(ConfigHandler $config, Database $db) {
         $this->config = $config;
@@ -628,7 +630,11 @@ class HtmlRenderer {
         $type = $info['type'];
         $fk = $this->config->getArray('foreignKey');
 
-        if (isset($fk['input'][$info['name']])) {
+        if (isset($fk['select2'][$info['name']])) {
+            return $this->mkSelect($info, $value, 'select2');
+        } elseif (isset($fk['select'][$info['name']])) {
+            return $this->mkSelect($info, $value, 'select');
+        } elseif (isset($fk['input'][$info['name']])) {
             return $this->mkSelect($info, $value, 'input');
         } elseif (isset($fk['suggestion'][$info['name']])) {
             return $this->mkSelect($info, $value, 'suggestion');
@@ -722,9 +728,24 @@ class HtmlRenderer {
             return $out;
         }
 
+        // Foreign Key Select / Select2 Dropdown Filter
+        $fkConfig = $this->config->getArray('foreignKey');
+        $fkSelectList = $fkConfig['select2'][$info['name']] ?? ($fkConfig['select'][$info['name']] ?? null);
+        if ($fkSelectList !== null) {
+            $options = $this->resolveForeignKeyOptions((string)$fkSelectList);
+            $out = "<select $baseAttr title='" . Security::escapeAttr($info['name']) . "'><option value=''>Alle</option>";
+            foreach ($options as $opt) {
+                $exactVal = '= ' . $opt['value'];
+                $sel = ($value === $exactVal || $value === $opt['value']) ? ' selected' : '';
+                $out .= "<option value='" . Security::escapeAttr($exactVal) . "'$sel>" . Security::escapeHtml($opt['label']) . "</option>";
+            }
+            $out .= "</select>";
+            return $out;
+        }
+
         // Foreign Key Suggestion/Input Dropdown
-        if (isset($this->config->getArray('foreignKey')['input'][$info['name']]) || isset($this->config->getArray('foreignKey')['suggestion'][$info['name']])) {
-            $fkList = $this->config->getArray('foreignKey')['input'][$info['name']] ?? $this->config->getArray('foreignKey')['suggestion'][$info['name']];
+        if (isset($fkConfig['input'][$info['name']]) || isset($fkConfig['suggestion'][$info['name']])) {
+            $fkList = $fkConfig['input'][$info['name']] ?? $fkConfig['suggestion'][$info['name']];
             $placeholders = ['= Meier', '!~ Müller', '%GmbH%', '!= Leer'];
             $randomPlaceholder = $placeholders[array_rand($placeholders)];
             return "<div style='display:flex;'><input $baseAttr list='" . Security::escapeAttr($fkList) . "' value='" . Security::escapeAttr($value) . "' placeholder='" . Security::escapeAttr($randomPlaceholder) . "' title='" . Security::escapeAttr($info['name']) . "'></div>";
@@ -742,14 +763,84 @@ class HtmlRenderer {
         return "<div style='display:flex;'><input type='text' $baseAttr value='" . Security::escapeAttr($value) . "' placeholder='" . Security::escapeAttr($randomPlaceholder) . "' title='" . Security::escapeAttr($info['name']) . "'></div>";
     }
 
+    /**
+     * Resolves and caches foreign key options as ['value' => string, 'label' => string] pairs.
+     *
+     * @return array<int, array{value: string, label: string}>
+     */
+    private function resolveForeignKeyOptions(string $fkList): array {
+        if ($fkList === '') {
+            return [];
+        }
+        if (isset($this->fkOptionsCache[$fkList])) {
+            return $this->fkOptionsCache[$fkList];
+        }
+
+        $raw = $this->config->getArray('foreignKey')['list'][$fkList] ?? null;
+        $options = [];
+
+        if (is_array($raw)) {
+            foreach ($raw as $item) {
+                if (is_array($item) && array_key_exists('value', $item)) {
+                    $val = (string)$item['value'];
+                    $label = array_key_exists('label', $item) ? (string)$item['label'] : $val;
+                    $options[] = ['value' => $val, 'label' => $label];
+                } elseif (is_scalar($item)) {
+                    $str = (string)$item;
+                    $options[] = ['value' => $str, 'label' => $str];
+                }
+            }
+        } elseif (is_string($raw) && trim($raw) !== '') {
+            $res = $this->db->query($raw);
+            if ($res) {
+                while ($row = $res->fetch_row()) {
+                    if (isset($row[0])) {
+                        $val = (string)$row[0];
+                        $label = (isset($row[1]) && $row[1] !== null) ? (string)$row[1] : $val;
+                        $options[] = ['value' => $val, 'label' => $label];
+                    }
+                }
+            }
+        }
+
+        $this->fkOptionsCache[$fkList] = $options;
+        return $options;
+    }
+
     private function mkSelect(array $info, string $value, string $type = 'input'): string {
-        $fkList = $this->config->getArray('foreignKey')[$type][$info['name']] ?? '';
+        $fkList = (string)($this->config->getArray('foreignKey')[$type][$info['name']] ?? '');
         $param = $this->config->getArray('param')[$info['name']] ?? '';
 
-        $out = "<div class='td'><input name='" . Security::escapeAttr($info['name']) . "' list='" . Security::escapeAttr($fkList) . "' value='" . Security::escapeAttr($value) . "'";
-        if ($param) $out .= " $param";
-        if ($type == 'input') $out .= " data-strict='true'";
-        $out .= " />";
+        if ($type === 'select' || $type === 'select2') {
+            $options = $this->resolveForeignKeyOptions($fkList);
+            $selectClass = $type === 'select2' ? 'comyli-fk-select2' : 'comyli-fk-select';
+
+            $out = "<div class='td'><select name='" . Security::escapeAttr($info['name']) . "' class='" . Security::escapeAttr($selectClass) . "'";
+            if ($param) {
+                $out .= " $param";
+            }
+            $out .= ">";
+            $out .= "<option value=''" . ($value === '' ? ' selected' : '') . ">— Keine Auswahl —</option>";
+
+            $matched = false;
+            foreach ($options as $opt) {
+                $isSel = ($value !== '' && $opt['value'] === $value);
+                if ($isSel) {
+                    $matched = true;
+                }
+                $out .= "<option value='" . Security::escapeAttr($opt['value']) . "'" . ($isSel ? ' selected' : '') . ">" . Security::escapeHtml($opt['label']) . "</option>";
+            }
+            if ($value !== '' && !$matched) {
+                $out .= "<option value='" . Security::escapeAttr($value) . "' selected>" . Security::escapeHtml($value) . "</option>";
+            }
+            $out .= "</select>";
+        } else {
+            $out = "<div class='td'><input name='" . Security::escapeAttr($info['name']) . "' list='" . Security::escapeAttr($fkList) . "' value='" . Security::escapeAttr($value) . "'";
+            if ($param) $out .= " $param";
+            if ($type == 'input') $out .= " data-strict='true'";
+            $out .= " />";
+        }
+
         if ($info['flag']['primary'] ?? false) {
             $out .= "<input type='hidden' name='prim" . Security::escapeAttr($info['name']) . "' value='" . Security::escapeAttr($value) . "' />";
         }
@@ -961,20 +1052,22 @@ class HtmlRenderer {
     private function renderDatalists(): void {
         if ($this->config->get('edit') && $this->config->get('foreignKey')) {
             $fk = $this->config->getArray('foreignKey');
+            $datalistKeys = array_merge(
+                array_values($fk['input'] ?? []),
+                array_values($fk['suggestion'] ?? [])
+            );
+            $datalistLookup = array_flip($datalistKeys);
+
             if (isset($fk['list']) && is_array($fk['list'])) {
                 foreach ($fk['list'] as $id => $qryOrArray) {
-                    echo "<datalist id='" . Security::escapeAttr($id) . "'>";
-                    if (is_array($qryOrArray)) {
-                        foreach ($qryOrArray as $val) {
-                            echo "<option value='" . Security::escapeAttr((string)$val) . "'>" . Security::escapeHtml((string)$val) . "</option>";
-                        }
-                    } else {
-                        $res = $this->db->query((string)$qryOrArray);
-                        if ($res) {
-                            while ($row = $res->fetch_row()) {
-                                echo "<option value='" . Security::escapeAttr((string)$row[0]) . "'>";
-                            }
-                        }
+                    if (!empty($datalistLookup) && !isset($datalistLookup[$id])) {
+                        continue;
+                    }
+                    $options = $this->resolveForeignKeyOptions((string)$id);
+                    echo "<datalist id='" . Security::escapeAttr((string)$id) . "'>";
+                    foreach ($options as $opt) {
+                        $labelAttr = ($opt['label'] !== $opt['value']) ? Security::escapeHtml($opt['label']) : '';
+                        echo "<option value='" . Security::escapeAttr($opt['value']) . "'>" . $labelAttr . "</option>";
                     }
                     echo "</datalist>";
                 }

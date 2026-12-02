@@ -105,6 +105,22 @@
     min-width: 200px !important;
     text-align: left;
 }
+.comyli .table > .tr > .td .select2-container--default .select2-selection--single {
+    height: 32px;
+    border: 1px solid #e2e8f0;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+}
+.comyli .table > .tr > .td .select2-container--default .select2-selection--single .select2-selection__rendered {
+    line-height: 30px;
+    padding-left: 8px;
+    padding-right: 26px;
+    color: #1e293b;
+}
+.comyli .table > .tr > .td .select2-container--default .select2-selection--single .select2-selection__arrow {
+    height: 30px;
+}
 
 /* Header Row */
 .comyli .comyli-colnames-row > .td {

@@ -12,7 +12,7 @@
  * Plugin Name:		CoMyLi - Configurable-MySQL-Light-Interface
  * Plugin URI:		https://github.com/alexhaio/ha-comyli
  * Description:		Implements an easy-to-use interface for MySQL-Databases
- * Version:			3.6.4
+ * Version:			3.6.5
  * Author:			Alexander Hacker
  * Author URI:		https://edv-hacker.de
  * Requires at least:	6.6
@@ -26,7 +26,7 @@
 defined('ABSPATH') or die('Nope.');
 
 if (!defined('HA_COMYLI_VERSION')) {
-    define('HA_COMYLI_VERSION', '3.6.4');
+    define('HA_COMYLI_VERSION', '3.6.5');
 }
 
 // Point WordPress 6.6+ JIT translation loader to bundled /languages/ directory.

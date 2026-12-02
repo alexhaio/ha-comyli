@@ -56,6 +56,32 @@ class RestApi {
             'callback'            => [$this, 'api_handle_table'],
             'permission_callback' => [$this, 'api_check_table_permission'],
         ]);
+
+        // Admin REST-API endpoints for comyli table configurations and DB schema
+        register_rest_route('comyli/v1', '/table-configs', [
+            'methods'             => 'GET',
+            'callback'            => [$this, 'api_list_table_configs'],
+            'permission_callback' => [$this, 'api_check_table_configs_permission'],
+        ]);
+
+        register_rest_route('comyli/v1', '/table-config/(?P<id>\d+)', [
+            [
+                'methods'             => 'GET',
+                'callback'            => [$this, 'api_get_table_config'],
+                'permission_callback' => [$this, 'api_check_table_config_permission'],
+            ],
+            [
+                'methods'             => ['POST', 'PUT', 'PATCH'],
+                'callback'            => [$this, 'api_update_table_config'],
+                'permission_callback' => [$this, 'api_check_table_config_permission'],
+            ],
+        ]);
+
+        register_rest_route('comyli/v1', '/table-config/(?P<id>\d+)/schema', [
+            'methods'             => 'GET',
+            'callback'            => [$this, 'api_get_table_config_schema'],
+            'permission_callback' => [$this, 'api_check_table_config_permission'],
+        ]);
     }
 
     private function bootstrapConfig(\WP_REST_Request $request): array {
@@ -886,5 +912,318 @@ class RestApi {
         }
 
         return new \WP_REST_Response(['error' => 'Methode nicht unterstützt.'], 405);
+    }
+
+    /**
+     * Permission check for listing comyli table configurations.
+     */
+    public function api_check_table_configs_permission(\WP_REST_Request $request): bool {
+        return is_user_logged_in() && current_user_can('edit_posts');
+    }
+
+    /**
+     * Permission check for reading/editing a single comyli table configuration or its schema.
+     */
+    public function api_check_table_config_permission(\WP_REST_Request $request): bool {
+        $id = (int)$request->get_param('id');
+        if ($id <= 0) {
+            return false;
+        }
+        return is_user_logged_in() && current_user_can('edit_post', $id);
+    }
+
+    /**
+     * Loads and normalizes a comyli post's stored configuration (meta + serialized post_content fallback).
+     *
+     * @return array<string, mixed>
+     */
+    private function loadTableConfigData(\WP_Post $post): array {
+        $data = [];
+        $unser = maybe_unserialize($post->post_content);
+        if (is_array($unser)) {
+            $data = $unser;
+        }
+
+        $meta = get_post_meta($post->ID);
+        foreach ($meta as $k => $v) {
+            if (str_starts_with($k, '_comyli_') && isset($v[0])) {
+                $key = substr($k, 8);
+                $data[$key] = maybe_unserialize($v[0]);
+            }
+        }
+
+        return $data;
+    }
+
+    /**
+     * Formats a comyli post and its configuration for REST responses (excluding plaintext dbpass).
+     *
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    private function formatTableConfigResponse(\WP_Post $post, array $data): array {
+        $boolVal = static fn(string $key): bool => !empty($data[$key]) && $data[$key] !== '0';
+
+        return [
+            'id'              => (int)$post->ID,
+            'title'           => $post->post_title,
+            'status'          => $post->post_status,
+            'use_wp_db'       => $boolVal('use_wp_db'),
+            'db'              => (string)($data['db'] ?? ''),
+            'dbuser'          => (string)($data['dbuser'] ?? ''),
+            'has_dbpass'      => ((string)($data['dbpass'] ?? '') !== ''),
+            'dbserver'        => (string)($data['dbserver'] ?? ''),
+            'tables'          => (string)($data['tables'] ?? ''),
+            'limit'           => max(1, (int)($data['limit'] ?? 100)),
+            'edit'            => $boolVal('edit'),
+            'primaryEdit'     => $boolVal('primaryEdit'),
+            'listQueries'     => $boolVal('listQueries'),
+            'listTables'      => $boolVal('listTables'),
+            'csvExport'       => $boolVal('csvExport'),
+            'showTypes'       => $boolVal('showTypes'),
+            'capability_view' => (string)($data['capability_view'] ?? ''),
+            'capability_edit' => (string)($data['capability_edit'] ?? ''),
+            'custom_css'      => (string)($data['custom_css'] ?? ''),
+            'custom_js'       => (string)($data['custom_js'] ?? ''),
+            'advanced_config' => (string)($data['advanced_config'] ?? ''),
+        ];
+    }
+
+    /**
+     * GET /wp-json/comyli/v1/table-configs
+     */
+    public function api_list_table_configs(\WP_REST_Request $request): \WP_REST_Response {
+        $postType = (string)($this->pluginConfig->plugin['type'] ?? 'comyli');
+        $posts = get_posts([
+            'post_type'      => $postType,
+            'post_status'    => ['publish', 'draft', 'pending', 'private', 'future'],
+            'posts_per_page' => -1,
+            'orderby'        => 'ID',
+            'order'          => 'DESC',
+        ]);
+
+        $items = [];
+        foreach ($posts as $post) {
+            if (!($post instanceof \WP_Post)) {
+                continue;
+            }
+            $data = $this->loadTableConfigData($post);
+            $items[] = [
+                'id'     => (int)$post->ID,
+                'title'  => $post->post_title,
+                'status' => $post->post_status,
+                'tables' => (string)($data['tables'] ?? ''),
+            ];
+        }
+
+        return new \WP_REST_Response($items, 200);
+    }
+
+    /**
+     * GET /wp-json/comyli/v1/table-config/(?P<id>\d+)
+     */
+    public function api_get_table_config(\WP_REST_Request $request): \WP_REST_Response {
+        $id = (int)$request->get_param('id');
+        $post = get_post($id);
+        $postType = (string)($this->pluginConfig->plugin['type'] ?? 'comyli');
+
+        if (!($post instanceof \WP_Post) || $post->post_type !== $postType) {
+            return new \WP_REST_Response(['error' => 'Tabellen-Konfiguration nicht gefunden.'], 404);
+        }
+
+        $data = $this->loadTableConfigData($post);
+        return new \WP_REST_Response($this->formatTableConfigResponse($post, $data), 200);
+    }
+
+    /**
+     * POST|PUT|PATCH /wp-json/comyli/v1/table-config/(?P<id>\d+)
+     */
+    public function api_update_table_config(\WP_REST_Request $request): \WP_REST_Response {
+        $id = (int)$request->get_param('id');
+        $post = get_post($id);
+        $postType = (string)($this->pluginConfig->plugin['type'] ?? 'comyli');
+
+        if (!($post instanceof \WP_Post) || $post->post_type !== $postType) {
+            return new \WP_REST_Response(['error' => 'Tabellen-Konfiguration nicht gefunden.'], 404);
+        }
+
+        $existing = $this->loadTableConfigData($post);
+
+        // Preserve existing password unless explicitly changed or cleared
+        $dbpass = (string)($existing['dbpass'] ?? '');
+        if ($request->has_param('dbpass_clear') && !empty($request->get_param('dbpass_clear'))) {
+            $dbpass = '';
+        } elseif ($request->has_param('dbpass')) {
+            $incomingPass = $request->get_param('dbpass');
+            if ($incomingPass !== null && (string)$incomingPass !== '') {
+                $dbpass = (string)$incomingPass;
+            }
+        }
+
+        $boolParam = static function (string $key) use ($request, $existing): int {
+            if ($request->has_param($key)) {
+                $val = $request->get_param($key);
+                if (is_bool($val)) {
+                    return $val ? 1 : 0;
+                }
+                return (!empty($val) && $val !== '0' && $val !== 'false') ? 1 : 0;
+            }
+            return (!empty($existing[$key]) && $existing[$key] !== '0') ? 1 : 0;
+        };
+
+        $textParam = static function (string $key, bool $trim = false) use ($request, $existing): string {
+            if ($request->has_param($key)) {
+                $val = sanitize_text_field((string)$request->get_param($key));
+                return $trim ? trim($val) : $val;
+            }
+            return (string)($existing[$key] ?? '');
+        };
+
+        $limit = $request->has_param('limit')
+            ? max(1, absint($request->get_param('limit')))
+            : max(1, (int)($existing['limit'] ?? 100));
+
+        $customCss = $request->has_param('custom_css')
+            ? trim((string)preg_replace('/^<\s*style[^>]*>|<\s*\/\s*style\s*>$/i', '', (string)$request->get_param('custom_css')))
+            : (string)($existing['custom_css'] ?? '');
+
+        $customJs = $request->has_param('custom_js')
+            ? trim((string)preg_replace('/^<\s*script[^>]*>|<\s*\/\s*script\s*>$/i', '', (string)$request->get_param('custom_js')))
+            : (string)($existing['custom_js'] ?? '');
+
+        $advancedConfig = (string)($existing['advanced_config'] ?? '');
+        if ($request->has_param('advanced_config')) {
+            $rawAdvanced = $request->get_param('advanced_config');
+            if ($rawAdvanced === null) {
+                $advancedConfig = '';
+            } elseif (is_array($rawAdvanced) || is_object($rawAdvanced)) {
+                $encoded = wp_json_encode($rawAdvanced, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+                if ($encoded === false) {
+                    return new \WP_REST_Response(['error' => 'Ungültiges JSON in advanced_config.'], 400);
+                }
+                $advancedConfig = $encoded;
+            } else {
+                $trimmed = trim((string)$rawAdvanced);
+                if ($trimmed !== '') {
+                    json_decode($trimmed, true);
+                    if (json_last_error() !== JSON_ERROR_NONE) {
+                        return new \WP_REST_Response(
+                            ['error' => 'Ungültiges JSON in advanced_config: ' . json_last_error_msg()],
+                            400
+                        );
+                    }
+                }
+                $advancedConfig = $trimmed;
+            }
+        }
+
+        $data = [
+            'use_wp_db'       => $boolParam('use_wp_db'),
+            'db'              => $textParam('db'),
+            'dbuser'          => $textParam('dbuser'),
+            'dbpass'          => $dbpass,
+            'dbserver'        => $textParam('dbserver'),
+            'tables'          => $textParam('tables'),
+            'limit'           => $limit,
+            'edit'            => $boolParam('edit'),
+            'primaryEdit'     => $boolParam('primaryEdit'),
+            'listQueries'     => $boolParam('listQueries'),
+            'listTables'      => $boolParam('listTables'),
+            'csvExport'       => $boolParam('csvExport'),
+            'showTypes'       => $boolParam('showTypes'),
+            'capability_view' => $textParam('capability_view', true),
+            'capability_edit' => $textParam('capability_edit', true),
+            'custom_css'      => $customCss,
+            'custom_js'       => $customJs,
+            'advanced_config' => $advancedConfig,
+        ];
+
+        $postUpdate = [
+            'ID'           => $id,
+            'post_content' => wp_slash(serialize($data)),
+        ];
+
+        if ($request->has_param('title')) {
+            $postUpdate['post_title'] = sanitize_text_field((string)$request->get_param('title'));
+        }
+        if ($request->has_param('status')) {
+            $newStatus = sanitize_key((string)$request->get_param('status'));
+            $allowedStatuses = array_keys(get_post_statuses());
+            if (!in_array($newStatus, $allowedStatuses, true)) {
+                return new \WP_REST_Response(['error' => 'Ungültiger Post-Status.'], 400);
+            }
+            $postUpdate['post_status'] = $newStatus;
+        }
+
+        $updatedPostId = wp_update_post($postUpdate, true);
+        if (is_wp_error($updatedPostId)) {
+            return new \WP_REST_Response(['error' => $updatedPostId->get_error_message()], 500);
+        }
+
+        foreach ($data as $key => $val) {
+            update_post_meta($id, '_comyli_' . $key, $val);
+        }
+
+        $updatedPost = get_post($id);
+        if (!($updatedPost instanceof \WP_Post)) {
+            return new \WP_REST_Response(['error' => 'Fehler beim Laden der aktualisierten Konfiguration.'], 500);
+        }
+
+        return new \WP_REST_Response($this->formatTableConfigResponse($updatedPost, $data), 200);
+    }
+
+    /**
+     * GET /wp-json/comyli/v1/table-config/(?P<id>\d+)/schema
+     */
+    public function api_get_table_config_schema(\WP_REST_Request $request): \WP_REST_Response {
+        $id = (int)$request->get_param('id');
+        $post = get_post($id);
+        $postType = (string)($this->pluginConfig->plugin['type'] ?? 'comyli');
+
+        if (!($post instanceof \WP_Post) || $post->post_type !== $postType) {
+            return new \WP_REST_Response(['error' => 'Tabellen-Konfiguration nicht gefunden.'], 404);
+        }
+
+        $data = $this->loadTableConfigData($post);
+        $rawTables = (string)($data['tables'] ?? '');
+        $tables = array_values(array_filter(array_map('trim', explode(',', $rawTables)), static fn($t) => $t !== ''));
+
+        try {
+            $mysqli = ConnectionManager::get_connection_for_config($data);
+        } catch (\Exception $e) {
+            return new \WP_REST_Response(['error' => 'Datenbankfehler: ' . $e->getMessage()], 500);
+        }
+
+        $schema = [];
+        foreach ($tables as $tableName) {
+            if (!preg_match('/^[a-zA-Z0-9_]+$/', $tableName)) {
+                $schema[$tableName] = ['error' => 'Ungültiger Tabellenname.'];
+                continue;
+            }
+            $res = $mysqli->query("SHOW COLUMNS FROM `$tableName`");
+            if (!$res) {
+                $schema[$tableName] = ['error' => $mysqli->error ?: 'Tabellenschema konnte nicht geladen werden.'];
+                continue;
+            }
+            $cols = [];
+            while ($row = $res->fetch_assoc()) {
+                $cols[] = [
+                    'Field'   => (string)($row['Field'] ?? ''),
+                    'Type'    => (string)($row['Type'] ?? ''),
+                    'Null'    => (string)($row['Null'] ?? ''),
+                    'Key'     => (string)($row['Key'] ?? ''),
+                    'Default' => $row['Default'] ?? null,
+                    'Extra'   => (string)($row['Extra'] ?? ''),
+                ];
+            }
+            $res->free();
+            $schema[$tableName] = $cols;
+        }
+
+        return new \WP_REST_Response([
+            'id'     => $id,
+            'tables' => $tables,
+            'schema' => $schema,
+        ], 200);
     }
 }

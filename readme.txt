@@ -4,7 +4,7 @@ Tags: mysql, admin, table, crud, gutenberg
 Requires at least: 6.6
 Requires PHP: 8.0
 Tested up to: 7.1
-Stable tag: 3.6.4
+Stable tag: 3.6.5
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -89,6 +89,10 @@ Note: Placeholders are automatically escaped and quoted as SQL literals where ap
 4. Add tables or queries via Gutenberg blocks, shortcode `[comyli_table query="MyQuery" layout="clean"]`, or in PHP via `echo comyli_render(['query' => 'MyQuery']);`.
 
 == Changelog ==
+
+= 3.6.5 =
+* Added: Protected admin REST API endpoints under `comyli/v1` for listing, reading, updating, and introspecting `comyli` table configurations (`/table-configs`, `/table-config/{id}`, `/table-config/{id}/schema`) with `has_dbpass` masking, `advanced_config` JSON validation, `post_content` + `_comyli_*` meta sync, and `SHOW COLUMNS` schema output.
+* Added: Real `<select>` and Select2 (`mode: "select"` / `mode: "select2"`) foreign key dropdowns supporting 1-column and 2-column SQL queries (`value` + `label`), empty option (`— Keine Auswahl —` / `allowClear: true`), filter dropdowns, and LiveSync event propagation.
 
 = 3.6.4 =
 * Added: Per-table capability settings (`_comyli_capability_view` & `_comyli_capability_edit`) with Select2 UI in the `comyli` table editor.
