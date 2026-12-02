@@ -4,7 +4,7 @@ Tags: mysql, admin, table, crud, gutenberg
 Requires at least: 6.6
 Requires PHP: 8.0
 Tested up to: 7.1
-Stable tag: 3.6.5
+Stable tag: 3.6.6
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -89,6 +89,10 @@ Note: Placeholders are automatically escaped and quoted as SQL literals where ap
 4. Add tables or queries via Gutenberg blocks, shortcode `[comyli_table query="MyQuery" layout="clean"]`, or in PHP via `echo comyli_render(['query' => 'MyQuery']);`.
 
 == Changelog ==
+
+= 3.6.6 =
+* Fixed: Server-side normalization of MySQL `JSON` columns (type `245`) during INSERT/UPDATE (`sql-admin/index.php`) so empty NOT NULL JSON fields default to `[]`, nullable empty fields save `NULL`, and non-JSON scalar values are safely JSON-encoded.
+* Fixed: Client-side `.select2Input` synchronization (`sql-admin/functions.js`) ensures `hiddenInput` never stays empty (`[]`), preserves existing database values missing from `<datalist>`, uses `$(select).trigger('change')` for initial Select2 rendering, and binds `select2:select`, `select2:unselect`, and `select2:clear`.
 
 = 3.6.5 =
 * Added: Protected admin REST API endpoints under `comyli/v1` for listing, reading, updating, and introspecting `comyli` table configurations (`/table-configs`, `/table-config/{id}`, `/table-config/{id}/schema`) with `has_dbpass` masking, `advanced_config` JSON validation, `post_content` + `_comyli_*` meta sync, and `SHOW COLUMNS` schema output.

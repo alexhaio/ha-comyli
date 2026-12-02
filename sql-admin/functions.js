@@ -453,40 +453,62 @@ COMYLI.isReady = true;
 			var listName = select.dataset.fkList || select.dataset.list || '';
 			var datalistEl = listName ? document.getElementById(listName) : null;
 			var items = [];
+			var seenIds = Object.create(null);
 			if (datalistEl) {
 				datalistEl.querySelectorAll('option').forEach(function (opt) {
-					items.push({ id: opt.value, text: opt.value });
+					var idStr = String(opt.value);
+					if (!seenIds[idStr]) {
+						seenIds[idStr] = true;
+						items.push({ id: idStr, text: idStr });
+					}
 				});
 			}
+
+			var hiddenInput = select.previousElementSibling;
+			var initialValues = [];
+			if (hiddenInput) {
+				if (hiddenInput.value === '') {
+					hiddenInput.value = '[]';
+				}
+				try {
+					var parsed = JSON.parse(hiddenInput.value || '[]');
+					initialValues = Array.isArray(parsed) ? parsed.map(String) : [];
+				} catch (e) {
+					initialValues = hiddenInput.value ? [String(hiddenInput.value)] : [];
+				}
+			}
+
+			initialValues.forEach(function (v) {
+				if (!seenIds[v]) {
+					seenIds[v] = true;
+					items.push({ id: v, text: v });
+				}
+			});
 
 			$(select).select2({
 				data: items,
 				allowClear: true
 			});
 
-			var hiddenInput = select.previousElementSibling;
-			var initialValues = [];
-			if (hiddenInput) {
-				try { initialValues = JSON.parse(hiddenInput.value || '[]'); } catch (e) {}
-			}
-
 			Array.from(select.options).forEach(function (option) {
-				option.selected = Array.isArray(initialValues) && initialValues.indexOf(option.value) !== -1;
+				option.selected = initialValues.indexOf(String(option.value)) !== -1;
 			});
-			select.dispatchEvent(new Event('change'));
+			$(select).trigger('change');
 
-			$(select).on('change', function () {
+			var syncHiddenInput = function () {
 				if (!hiddenInput) return;
-				var selectedValues = Array.from(this.selectedOptions).map(function (option) {
+				var selectedValues = Array.from(select.selectedOptions).map(function (option) {
 					return option.value;
 				});
 				var newValue = JSON.stringify(selectedValues);
 				if (hiddenInput.value !== newValue) {
 					hiddenInput.value = newValue;
 					hiddenInput.dispatchEvent(new Event('input', { bubbles: true }));
-					hiddenInput.dispatchEvent(new Event('change', { bubbles: true }));
+					hiddenInput.dispatchEvent(new CustomEvent('change', { bubbles: true, detail: { userAction: true } }));
 				}
-			});
+			};
+
+			$(select).on('change select2:select select2:unselect select2:clear', syncHiddenInput);
 		});
 
 		scope.querySelectorAll('select.comyli-fk-select2').forEach(function (select) {

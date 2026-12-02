@@ -158,7 +158,7 @@ class ConfigHandler {
 
     public function __construct(array $override = []) {
         $defaults = [
-            'version' => 30605,
+            'version' => 30606,
             'sqlLogDuration' => 60 * 60 * 24 * 7,
             'path' => [
                 'codejar' => 'assets/codejar.js',
@@ -1618,6 +1618,22 @@ class ActionHandler {
 
             if (($field['type'] ?? 0) == 1 && $val === '' && ($field['flag']['notNull'] ?? 0) != 0) {
                 $val = '0';
+            }
+
+            if (($field['type'] ?? 0) == 245) {
+                if ($val === '' || $val === null) {
+                    if (($field['flag']['notNull'] ?? 0) != 0) {
+                        $val = '[]';
+                    }
+                } else {
+                    json_decode((string)$val, true);
+                    if (json_last_error() !== JSON_ERROR_NONE) {
+                        $encoded = function_exists('wp_json_encode')
+                            ? wp_json_encode([(string)$val], JSON_UNESCAPED_UNICODE)
+                            : json_encode([(string)$val], JSON_UNESCAPED_UNICODE);
+                        $val = ($encoded !== false) ? $encoded : '[]';
+                    }
+                }
             }
 
             if ($val === '' || $val === null) {
