@@ -148,7 +148,7 @@ class Shortcode {
      * @param array<string, mixed> $atts
      * @return array<string, mixed>
      */
-    private static function normalizeShortcodeAtts(array $atts): array {
+    public static function normalizeShortcodeAtts(array $atts): array {
         $aliasMap = [
             'csvexport'   => 'csvExport',
             'listqueries' => 'listQueries',
@@ -492,26 +492,23 @@ class Shortcode {
                 wp_add_inline_script('TA_JS', 'window.COMYLI_ENV = ' . $envJson . ';', 'before');
             }
 
-            // 1. Output Custom CSS from Table
-            $tableCssParts = [];
+            static $inlineAssetSeq = 0;
+            $inlineAssetSeq++;
+            $assetVersion = defined('HA_COMYLI_VERSION') ? HA_COMYLI_VERSION : '3.6.7';
+
+            // 1. Output Custom CSS from Table & Query using a fresh unprinted handle
+            // (TAwp_CSS is already printed in wp_head(), so wp_add_inline_style('TAwp_CSS', ...) would be ignored)
+            $cssParts = [];
             if ($postId > 0) {
                 $postCss = (string)get_post_meta($postId, '_comyli_custom_css', true);
                 if (!empty($postCss)) {
-                    $tableCssParts[] = $postCss;
+                    $cssParts[] = $postCss;
                 }
             }
             if (!empty($config['custom_css'])) {
-                $tableCssParts[] = (string)$config['custom_css'];
-            }
-            $tableCss = implode("\n", array_unique($tableCssParts));
-            if (!empty($tableCss)) {
-                $cleanTableCss = trim((string)preg_replace('/<\/?\s*style\b[^>]*>/i', '', $tableCss));
-                if (function_exists('wp_add_inline_style')) {
-                    wp_add_inline_style('TAwp_CSS', wp_strip_all_tags($cleanTableCss));
-                }
+                $cssParts[] = (string)$config['custom_css'];
             }
 
-            // 2. Output Custom CSS from Query
             $queryName = (string)($config['query'] ?? ($config['qry'] ?? ''));
             $queryPost = null;
             if ($queryName !== '') {
@@ -519,41 +516,50 @@ class Shortcode {
                 if ($queryPost) {
                     $queryCss = (string)get_post_meta($queryPost->ID, QueryManager::META_CUSTOM_CSS, true);
                     if (!empty($queryCss)) {
-                        $cleanQueryCss = trim((string)preg_replace('/<\/?\s*style\b[^>]*>/i', '', $queryCss));
-                        if (function_exists('wp_add_inline_style')) {
-                            wp_add_inline_style('TAwp_CSS', wp_strip_all_tags($cleanQueryCss));
-                        }
+                        $cssParts[] = $queryCss;
                     }
                 }
             }
 
-            // 3. Output Custom JS from Table
-            $tableJsParts = [];
+            $combinedCss = implode("\n", array_unique($cssParts));
+            if ($combinedCss !== '') {
+                $cleanCss = trim((string)preg_replace('/<\/?\s*style\b[^>]*>/i', '', $combinedCss));
+                $strippedCss = function_exists('wp_strip_all_tags') ? wp_strip_all_tags($cleanCss) : strip_tags($cleanCss);
+                if ($strippedCss !== '' && function_exists('wp_register_style') && function_exists('wp_enqueue_style') && function_exists('wp_add_inline_style')) {
+                    $cssHandle = 'comyli-custom-css-' . $inlineAssetSeq;
+                    wp_register_style($cssHandle, false, ['TAwp_CSS'], $assetVersion);
+                    wp_enqueue_style($cssHandle);
+                    wp_add_inline_style($cssHandle, $strippedCss);
+                }
+            }
+
+            // 2. Output Custom JS from Table & Query using a footer handle depending on TA_JS
+            // (avoids attaching 'after' inline scripts directly to deferred TA_JS)
+            $jsParts = [];
             if ($postId > 0) {
                 $postJs = (string)get_post_meta($postId, '_comyli_custom_js', true);
                 if (!empty($postJs)) {
-                    $tableJsParts[] = $postJs;
+                    $jsParts[] = $postJs;
                 }
             }
             if (!empty($config['custom_js'])) {
-                $tableJsParts[] = (string)$config['custom_js'];
+                $jsParts[] = (string)$config['custom_js'];
             }
-            $tableJs = implode("\n", array_unique($tableJsParts));
-            if (!empty($tableJs)) {
-                $cleanTableJs = trim((string)preg_replace('/<\/?\s*script\b[^>]*>/i', '', $tableJs));
-                if (function_exists('wp_add_inline_script')) {
-                    wp_add_inline_script('TA_JS', $cleanTableJs, 'after');
-                }
-            }
-
-            // 4. Output Custom JS from Query
             if ($queryPost) {
                 $queryJs = (string)get_post_meta($queryPost->ID, QueryManager::META_CUSTOM_JS, true);
                 if (!empty($queryJs)) {
-                    $cleanQueryJs = trim((string)preg_replace('/<\/?\s*script\b[^>]*>/i', '', $queryJs));
-                    if (function_exists('wp_add_inline_script')) {
-                        wp_add_inline_script('TA_JS', $cleanQueryJs, 'after');
-                    }
+                    $jsParts[] = $queryJs;
+                }
+            }
+
+            $combinedJs = implode("\n", array_unique($jsParts));
+            if ($combinedJs !== '') {
+                $cleanJs = trim((string)preg_replace('/<\/?\s*script\b[^>]*>/i', '', $combinedJs));
+                if ($cleanJs !== '' && function_exists('wp_register_script') && function_exists('wp_enqueue_script') && function_exists('wp_add_inline_script')) {
+                    $jsHandle = 'comyli-custom-js-' . $inlineAssetSeq;
+                    wp_register_script($jsHandle, false, ['TA_JS'], $assetVersion, ['in_footer' => true]);
+                    wp_enqueue_script($jsHandle);
+                    wp_add_inline_script($jsHandle, $cleanJs, 'after');
                 }
             }
         }

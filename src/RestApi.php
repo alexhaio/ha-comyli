@@ -128,6 +128,7 @@ class RestApi {
                         if (preg_match_all('/' . $pattern . '/s', $post->post_content, $matches) && array_key_exists(3, $matches)) {
                             $atts = shortcode_parse_atts($matches[3][0] ?? '');
                             if (is_array($atts)) {
+                                $atts = Shortcode::normalizeShortcodeAtts($atts);
                                 $postConfig = array_merge($postConfig, $atts);
                                 if (!empty($atts['id'])) {
                                     $tableToResolve = (string)$atts['id'];

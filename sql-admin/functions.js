@@ -430,7 +430,7 @@ COMYLI.isReady = true;
 			jar.onUpdate(function (code) {
 				if (textarea.value !== code) {
 					textarea.value = code;
-					textarea.dispatchEvent(new Event('change', { bubbles: true }));
+					textarea.dispatchEvent(new CustomEvent('change', { bubbles: true, detail: { userAction: true } }));
 				}
 			});
 

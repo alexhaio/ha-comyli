@@ -213,10 +213,10 @@ class QueryScheduler {
 
         while ($row = $res->fetch_assoc()) {
             if (!$headersWritten) {
-                fputcsv($fp, array_keys($row), ';');
+                fputcsv($fp, array_keys($row), ';', '"', '\\');
                 $headersWritten = true;
             }
-            fputcsv($fp, array_values($row), ';');
+            fputcsv($fp, array_values($row), ';', '"', '\\');
             $rowCount++;
         }
 
@@ -227,7 +227,7 @@ class QueryScheduler {
                 $fields[] = $f->name;
             }
             if (!empty($fields)) {
-                fputcsv($fp, $fields, ';');
+                fputcsv($fp, $fields, ';', '"', '\\');
             }
         }
 

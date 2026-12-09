@@ -4,7 +4,7 @@ Tags: mysql, admin, table, crud, gutenberg
 Requires at least: 6.6
 Requires PHP: 8.0
 Tested up to: 7.1
-Stable tag: 3.6.6
+Stable tag: 3.6.7
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -89,6 +89,13 @@ Note: Placeholders are automatically escaped and quoted as SQL literals where ap
 4. Add tables or queries via Gutenberg blocks, shortcode `[comyli_table query="MyQuery" layout="clean"]`, or in PHP via `echo comyli_render(['query' => 'MyQuery']);`.
 
 == Changelog ==
+
+= 3.6.7 =
+* Fixed: Table, query, and `access_rules` custom CSS (`_comyli_custom_css`) is now enqueued via a fresh late handle (`comyli-custom-css-*`) instead of `wp_add_inline_style('TAwp_CSS', ...)`, preventing WordPress from silently dropping inline CSS when `TAwp_CSS` was already printed in `wp_head()`.
+* Fixed: Custom JS (`_comyli_custom_js`) is now attached to a dedicated footer handle (`comyli-custom-js-*`) depending on `TA_JS`, resolving the WordPress 6.3+ `defer` + `after` inline script conflict.
+* Fixed: PHP 8.4 `fputcsv()` deprecation warning (missing `$escape` parameter) in `QueryScheduler` and CSV export streaming (`sql-admin/index.php`).
+* Fixed: `RestApi::bootstrapConfig()` now normalizes shortcode attributes via `Shortcode::normalizeShortcodeAtts()`, preventing `edit="false"` bypasses on REST saves.
+* Fixed: Auto-save `change` event forwarding (`detail.userAction`) for `.sql-editor` CodeJar fields (`sql-admin/functions.js`), opening-tag-only `data-col` injection check, and `mkBlob()` filename parsing without slashes (`sql-admin/index.php`).
 
 = 3.6.6 =
 * Fixed: Server-side normalization of MySQL `JSON` columns (type `245`) during INSERT/UPDATE (`sql-admin/index.php`) so empty NOT NULL JSON fields default to `[]`, nullable empty fields save `NULL`, and non-JSON scalar values are safely JSON-encoded.

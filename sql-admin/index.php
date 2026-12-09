@@ -158,7 +158,7 @@ class ConfigHandler {
 
     public function __construct(array $override = []) {
         $defaults = [
-            'version' => 30606,
+            'version' => 30607,
             'sqlLogDuration' => 60 * 60 * 24 * 7,
             'path' => [
                 'codejar' => 'assets/codejar.js',
@@ -1034,7 +1034,8 @@ class HtmlRenderer {
 
         if (str_starts_with($value, $fileCode)) {
             $path = substr($value, strlen($fileCode));
-            $fileName = substr($path, strripos($path, "/") + 1);
+            $slashPos = strripos($path, '/');
+            $fileName = ($slashPos !== false) ? substr($path, $slashPos + 1) : $path;
             $fileNameShort = (strlen($fileName) > 12) ? substr($fileName, 0, 10) . "..." : $fileName;
 
             if (file_exists($path)) {
@@ -1376,7 +1377,7 @@ class HtmlRenderer {
             if (!preg_match('/^\s*<div\b[^>]*\btd\b/i', $cellHtml)) {
                 $cellHtml = "<div class='td'>" . $cellHtml . "</div>";
             }
-            if (!str_contains($cellHtml, 'data-col=')) {
+            if (!preg_match('/^\s*<div\b[^>]*\bdata-col=/i', $cellHtml)) {
                 $cellHtml = (string)preg_replace('/^(\s*<div\b[^>]*\bclass=[\'"][^\'"]*\btd\b[^\'"]*[\'"])/i', '$1 data-col="' . Security::escapeAttr($field['name']) . '"', $cellHtml);
             }
 
@@ -1415,7 +1416,7 @@ class HtmlRenderer {
             } else {
                 $cellHtml = "<div class='td'></div>";
             }
-            if (!str_contains($cellHtml, 'data-col=')) {
+            if (!preg_match('/^\s*<div\b[^>]*\bdata-col=/i', $cellHtml)) {
                 $cellHtml = (string)preg_replace('/^(\s*<div\b[^>]*\bclass=[\'"][^\'"]*\btd\b[^\'"]*[\'"])/i', '$1 data-col="' . Security::escapeAttr($field['name']) . '"', $cellHtml);
             }
             $out .= $cellHtml;
@@ -1979,7 +1980,7 @@ class App {
         $fp = fopen('php://output', 'w');
         if ($fp !== false) {
             if (!empty($visibleColNames)) {
-                fputcsv($fp, $visibleColNames, ';');
+                fputcsv($fp, $visibleColNames, ';', '"', '\\');
             }
             if ($res && !empty($visibleColNames)) {
                 while ($row = $res->fetch_assoc()) {
@@ -1987,7 +1988,7 @@ class App {
                     foreach ($visibleColNames as $colName) {
                         $line[] = $row[$colName] ?? '';
                     }
-                    fputcsv($fp, $line, ';');
+                    fputcsv($fp, $line, ';', '"', '\\');
                 }
             }
             fclose($fp);
