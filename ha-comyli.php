@@ -3,9 +3,9 @@
  * CoMyLi Wordpress-Plugin
  * 
  * 
- * @author		Alexander Hacker <info@edv-hacker.de>
+ * @author		Alexander Hacker <alex@seo-hacker.de>
  * @license		GPL-3.0
- * @link		https://edv-hacker.de
+ * @link		https://seo-hacker.de
  * @copyright	2017 Alexander Hacker
  * 
  * @wordpress-plugin
@@ -14,7 +14,7 @@
  * Description:		Implements an easy-to-use interface for MySQL-Databases
  * Version:			3.6.9
  * Author:			Alexander Hacker
- * Author URI:		https://edv-hacker.de
+ * Author URI:		https://seo-hacker.de
  * Requires at least:	6.6
  * Requires PHP:		8.0
  * Text Domain:		ha-comyli
