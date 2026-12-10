@@ -4,7 +4,7 @@ Tags: mysql, admin, table, crud, gutenberg
 Requires at least: 6.6
 Requires PHP: 8.0
 Tested up to: 7.1
-Stable tag: 3.6.8
+Stable tag: 3.6.9
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -89,6 +89,11 @@ Note: Placeholders are automatically escaped and quoted as SQL literals where ap
 4. Add tables or queries via Gutenberg blocks, shortcode `[comyli_table query="MyQuery" layout="clean"]`, or in PHP via `echo comyli_render(['query' => 'MyQuery']);`.
 
 == Changelog ==
+
+= 3.6.9 =
+* Improved: Comprehensive Live-Sync hardening and promotion from Alpha to Final status (`sql-admin/index.php`, `sql-admin/functions.js`).
+* Fixed: Fast-path `heartbeat` applies active user filters (`FilterHandler::getWhereClause`) and returns `MAX(lastChanged)|COUNT(*)` to detect both edits and deletions accurately within filtered views.
+* Fixed: `handleSyncState()` supports composite primary keys, string-normalizes `delete` IDs for JS compatibility on integer PKs, handles `NULL` `lastChanged` rows cleanly, and supports Read-Only `.formView` tables and multi-table pages across AJAX filter reloads.
 
 = 3.6.8 =
 * Fixed: Live-Sync (`performLiveSync`) and `performHeartbeat` (`sql-admin/functions.js`) now preserve active filter, fulltext search, sort, pagination, and limit parameters from `window.location.search`, preventing unfiltered rows from being loaded into filtered frontend views after editing.

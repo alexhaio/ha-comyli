@@ -158,7 +158,7 @@ class ConfigHandler {
 
     public function __construct(array $override = []) {
         $defaults = [
-            'version' => 30608,
+            'version' => 30609,
             'sqlLogDuration' => 60 * 60 * 24 * 7,
             'path' => [
                 'codejar' => 'assets/codejar.js',
@@ -1217,7 +1217,7 @@ class HtmlRenderer {
             if ($hasPK && $hasLC) {
                 $out .= " <div style='margin-left:auto; display:flex; align-items:center; gap:5px;'>";
                 $out .= " <button type='button' class='comyli-btn-sync comyli-live-sync-btn' onclick='typeof COMYLI !== \"undefined\" && COMYLI.toggleLiveSync(this)' title='Live-Sync umschalten (Auto / An / Aus)' style='background-color:#3b82f6; color:white;'>&#128259; Live-Sync (Auto)</button>";
-                $out .= " <span style='font-size:0.85em; color:#ef4444; font-weight:bold; cursor:help; padding:2px 4px; border-radius:4px; border:1px solid #ef4444;' title='Alpha-Status: Diese Funktion befindet sich in der Erprobungsphase. Es gleicht Änderungen von anderen Nutzern in Echtzeit ab. Bei aktiver Nutzung bitte auf etwaige rote Kollisions-Warnungen an den bearbeiteten Zeilen achten!'>ALPHA &#9432;</span>";
+                $out .= " <span style='font-size:0.85em; color:#64748b; font-weight:bold; cursor:help; padding:2px 5px; border-radius:4px; border:1px solid #cbd5e1;' title='Live-Sync (Auto / An / Aus): Gleicht Änderungen, neue Einträge und Löschungen innerhalb der aktuellen Ansicht automatisch in Echtzeit ab und warnt bei Bearbeitungskonflikten.'>&#9432;</span>";
                 $out .= " </div>";
             } else {
                 $reason = !$hasLC
@@ -1737,7 +1737,7 @@ class App {
             $this->config->set('insert', false);
         }
 
-        // Fast-path Heartbeat check (avoids heavy COUNT(*) and paginated queries)
+        // Fast-path Heartbeat check (scoped to active filters & forced WHERE, tracks updates + deletions)
         if (isset($_GET['action']) && $_GET['action'] === 'heartbeat' && empty($this->config->get('noInterface'))) {
             if (ob_get_level()) ob_clean();
             if (!headers_sent() && !$this->config->get('is_wp')) {
@@ -1749,25 +1749,28 @@ class App {
                 $metaFields = [];
                 if ($resMeta) {
                     foreach ($resMeta->fetch_fields() as $val) {
-                        $metaFields[] = ['name' => $val->name];
+                        $metaFields[] = [
+                            'name' => $val->name,
+                            'type' => $val->type,
+                            'flag' => [
+                                'binary' => (($val->flags & 128) !== 0),
+                            ],
+                        ];
                         if ($lcCol === null && in_array($val->name, ['lastChanged', 'lstChanged', 'letzte_aenderung'], true)) {
                             $lcCol = $val->name;
                         }
                     }
                 }
                 if ($lcCol) {
-                    $forced = FilterHandler::buildForcedWhere($this->config, $metaFields);
-                    if (!empty($forced['clauses'])) {
-                        $resMax = $this->db->executePrepared(
-                            "SELECT MAX(`$lcCol`) FROM `$table` WHERE " . implode(' AND ', $forced['clauses']),
-                            $forced['params']
-                        );
-                    } else {
-                        $resMax = $this->db->query("SELECT MAX(`$lcCol`) FROM `$table`");
-                    }
+                    $filterHandler = new FilterHandler($this->config);
+                    $filterData = $filterHandler->getWhereClause($metaFields);
+                    $hbSql = "SELECT MAX(`$lcCol`), COUNT(*) FROM `$table`" . $filterData['sql'];
+                    $resMax = $this->db->executePrepared($hbSql, $filterData['params']);
                     if ($resMax && $resMax->num_rows > 0) {
-                        $maxTs = $resMax->fetch_row()[0];
-                        echo preg_replace('/\.\d+$/', '', (string)$maxTs);
+                        $hbRow = $resMax->fetch_row();
+                        $maxTs = preg_replace('/\.\d+$/', '', (string)($hbRow[0] ?? ''));
+                        $cnt = (int)($hbRow[1] ?? 0);
+                        echo Security::escapeHtml($maxTs . '|' . $cnt);
                     }
                 }
             }
@@ -2078,14 +2081,14 @@ class App {
         $htmlRenderer = new HtmlRenderer($this->config, $this->db);
         $editMode = (bool)$this->config->get('edit');
 
-        $pkIndex = -1;
+        $pkIndexes = [];
         $lcIndex = -1;
         foreach ($fields as $idx => $field) {
-            if (!empty($field['flag']['primary'])) $pkIndex = $idx;
-            if (in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung'], true)) $lcIndex = $idx;
+            if (!empty($field['flag']['primary'])) $pkIndexes[] = $idx;
+            if ($lcIndex === -1 && in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung'], true)) $lcIndex = $idx;
         }
 
-        if ($pkIndex === -1 || $lcIndex === -1) {
+        if (empty($pkIndexes) || $lcIndex === -1) {
             echo json_encode(['error' => 'Missing PK or lastChanged']);
             if ($this->config->get('is_wp')) return;
             exit;
@@ -2096,17 +2099,22 @@ class App {
         $seenClientIds = [];
 
         foreach ($dbRows as $row) {
-            $id = (string)$row[$pkIndex];
-            $dbLastChanged = (string)$row[$lcIndex];
-            $dbLastChanged = preg_replace('/\.\d+$/', '', $dbLastChanged); // Normalize timestamp
+            $pkParts = [];
+            foreach ($pkIndexes as $pIdx) {
+                $pkParts[] = (string)($row[$pIdx] ?? '');
+            }
+            $id = implode('|', $pkParts);
+
+            $dbLastChanged = (string)($row[$lcIndex] ?? '');
+            $dbLastChanged = (string)preg_replace('/\.\d+$/', '', $dbLastChanged); // Normalize timestamp
 
             $seenClientIds[$id] = true;
 
             $needsUpdate = false;
-            if (!isset($clientRows[$id])) {
+            if (!array_key_exists($id, $clientRows)) {
                 $needsUpdate = true; // New row
             } else {
-                $clientLastChanged = preg_replace('/\.\d+$/', '', (string)$clientRows[$id]);
+                $clientLastChanged = (string)preg_replace('/\.\d+$/', '', (string)$clientRows[$id]);
                 if ($dbLastChanged !== $clientLastChanged) {
                     $needsUpdate = true; // Updated row
                 }
@@ -2119,8 +2127,9 @@ class App {
         }
 
         foreach ($clientRows as $clientId => $ts) {
-            if (!isset($seenClientIds[$clientId])) {
-                $delete[] = $clientId;
+            $clientIdStr = (string)$clientId;
+            if (!isset($seenClientIds[$clientIdStr])) {
+                $delete[] = $clientIdStr;
             }
         }
 

@@ -271,6 +271,9 @@ COMYLI.isReady = true;
 		var form = (e && e.target) ? (e.target.form || (typeof e.target.closest === 'function' ? e.target.closest('form') : null)) : null;
 		if (!form && e && e.tagName === 'FORM') form = e;
 		if (!form) return;
+		if (typeof COMYLI !== 'undefined' && typeof COMYLI.triggerActiveSync === 'function') {
+			COMYLI.triggerActiveSync(typeof form.closest === 'function' ? form.closest('.table.select.comyli') : null);
+		}
 		if (form.isSaving) {
 			form.needsSave = true;
 			return;
@@ -278,9 +281,10 @@ COMYLI.isReady = true;
 		_doAjaxSend(form);
 	}
 
-	function activateAjaxSend() {
+	function activateAjaxSend(e) {
 		if (typeof COMYLI !== 'undefined' && typeof COMYLI.triggerActiveSync === 'function') {
-			COMYLI.triggerActiveSync();
+			var container = (e && e.target && typeof e.target.closest === 'function') ? e.target.closest('.table.select.comyli') : null;
+			COMYLI.triggerActiveSync(container);
 		}
 	}
 
@@ -880,13 +884,15 @@ COMYLI.isReady = true;
 						}
 
 						if ($newTable.length && tableEl) {
+							COMYLI.stopTimers(tableEl);
 							var newTableEl = $newTable.get(0);
 							$(tableEl).replaceWith(newTableEl);
+							window.history.pushState({ path: url }, '', url);
 							COMYLI.initTable(newTableEl);
 							COMYLI.initSelect2(newTableEl);
 							COMYLI.initResizeHandles(newTableEl);
 							COMYLI.initCodeEditors(newTableEl);
-							window.history.pushState({ path: url }, '', url);
+							COMYLI.initLiveSyncContainer(newTableEl);
 						}
 					},
 					complete: function () {
@@ -1474,33 +1480,110 @@ COMYLI.isReady = true;
 	window.isValidForm = isValidForm;
 
 	// ---------------------------------------------------------
-	// Live-Sync Collaboration Feature (3-State: Auto / An / Aus)
+	// Live-Sync Collaboration Feature (3-State: Auto / An / Aus, per table instance)
 	// ---------------------------------------------------------
 	COMYLI.syncMode = 'auto';
 	COMYLI.liveSyncInterval = null;
 	COMYLI.heartbeatInterval = null;
 	COMYLI.lastKnownMaxTs = null;
 	COMYLI.highPrecisionTimeout = null;
+	COMYLI._syncStates = Object.create(null);
 
-	COMYLI.stopTimers = function () {
-		if (COMYLI.liveSyncInterval) clearInterval(COMYLI.liveSyncInterval);
-		if (COMYLI.heartbeatInterval) clearInterval(COMYLI.heartbeatInterval);
-		if (COMYLI.highPrecisionTimeout) clearTimeout(COMYLI.highPrecisionTimeout);
-		COMYLI.liveSyncInterval = null;
-		COMYLI.heartbeatInterval = null;
-		COMYLI.highPrecisionTimeout = null;
-	};
-
-	COMYLI.startHeartbeat = function () {
-		COMYLI.stopTimers();
-		COMYLI.performHeartbeat(true);
-		COMYLI.heartbeatInterval = setInterval(COMYLI.performHeartbeat, 15000);
-	};
-
-	function getPrimarySyncContainer() {
+	function getSyncContainer(targetOrBtn) {
+		if (targetOrBtn && targetOrBtn.classList && targetOrBtn.classList.contains('table') && targetOrBtn.classList.contains('comyli')) {
+			return targetOrBtn;
+		}
+		if (targetOrBtn && typeof targetOrBtn.closest === 'function') {
+			var found = targetOrBtn.closest('.table.select.comyli');
+			if (found) return found;
+		}
 		var btn = document.querySelector('.comyli-live-sync-btn');
 		return btn ? btn.closest('.table.select.comyli') : document.querySelector('.table.select.comyli');
 	}
+
+	function getSyncStateKey(container) {
+		if (container && container.dataset && container.dataset.comyliUid) {
+			return container.dataset.comyliUid;
+		}
+		return '__default__';
+	}
+
+	function getSyncState(container) {
+		var key = getSyncStateKey(container);
+		if (!COMYLI._syncStates[key]) {
+			COMYLI._syncStates[key] = {
+				mode: 'auto',
+				liveSyncInterval: null,
+				heartbeatInterval: null,
+				highPrecisionTimeout: null,
+				lastKnownMaxTs: null,
+				errorCount: 0,
+				inFlight: false
+			};
+		}
+		return COMYLI._syncStates[key];
+	}
+
+	function updateSyncBtnUi(btn, mode) {
+		if (!btn) return;
+		if (mode === 'active') {
+			btn.innerHTML = '&#128259; Live-Sync (An)';
+			btn.style.backgroundColor = '#22c55e';
+			btn.style.color = 'white';
+		} else if (mode === 'off') {
+			btn.innerHTML = '&#128259; Live-Sync (Aus)';
+			btn.style.backgroundColor = '';
+			btn.style.color = '';
+		} else {
+			btn.innerHTML = '&#128259; Live-Sync (Auto)';
+			btn.style.backgroundColor = '#3b82f6';
+			btn.style.color = 'white';
+		}
+	}
+
+	function getRowIdentity(row) {
+		var pkParts = [];
+		var lc = '';
+		row.querySelectorAll('input').forEach(function (inp) {
+			if (inp.name.startsWith('prim') && inp.name !== 'primlastChanged' && inp.name !== 'primlstChanged' && inp.name !== 'primletzte_aenderung') {
+				pkParts.push(inp.value);
+			}
+			if (inp.name === 'lastChanged' || inp.name === 'lstChanged' || inp.name === 'letzte_aenderung') {
+				lc = String(inp.value || '').replace(/\.\d+$/, '');
+			}
+		});
+		return { pk: pkParts.join('|'), lc: lc };
+	}
+
+	COMYLI.stopTimers = function (targetContainer) {
+		var containers = targetContainer
+			? [getSyncContainer(targetContainer)]
+			: Array.from(document.querySelectorAll('.table.select.comyli'));
+		containers.forEach(function (c) {
+			if (!c) return;
+			var state = getSyncState(c);
+			if (state.liveSyncInterval) { clearInterval(state.liveSyncInterval); state.liveSyncInterval = null; }
+			if (state.heartbeatInterval) { clearInterval(state.heartbeatInterval); state.heartbeatInterval = null; }
+			if (state.highPrecisionTimeout) { clearTimeout(state.highPrecisionTimeout); state.highPrecisionTimeout = null; }
+		});
+		if (!targetContainer) {
+			if (COMYLI.liveSyncInterval) { clearInterval(COMYLI.liveSyncInterval); COMYLI.liveSyncInterval = null; }
+			if (COMYLI.heartbeatInterval) { clearInterval(COMYLI.heartbeatInterval); COMYLI.heartbeatInterval = null; }
+			if (COMYLI.highPrecisionTimeout) { clearTimeout(COMYLI.highPrecisionTimeout); COMYLI.highPrecisionTimeout = null; }
+		}
+	};
+
+	COMYLI.startHeartbeat = function (targetContainer) {
+		var container = getSyncContainer(targetContainer);
+		if (!container || !container.querySelector('.comyli-live-sync-btn')) return;
+		var state = getSyncState(container);
+		COMYLI.stopTimers(container);
+		COMYLI.performHeartbeat(true, container);
+		state.heartbeatInterval = setInterval(function () {
+			COMYLI.performHeartbeat(false, container);
+		}, 15000);
+		COMYLI.heartbeatInterval = state.heartbeatInterval;
+	};
 
 	function buildSyncUrl(endpoint, container, env) {
 		var urlObj;
@@ -1527,50 +1610,56 @@ COMYLI.isReady = true;
 		return urlObj;
 	}
 
-	COMYLI.performHeartbeat = function (isInit) {
+	COMYLI.performHeartbeat = function (isInit, targetContainer) {
 		if (document.hidden) return;
-		var container = getPrimarySyncContainer();
-		var env = getComyliEnv(container);
-		var urlObj = buildSyncUrl('heartbeat', container, env);
+		var containers = targetContainer
+			? [getSyncContainer(targetContainer)]
+			: Array.from(document.querySelectorAll('.table.select.comyli')).filter(function (c) {
+				return !!c.querySelector('.comyli-live-sync-btn') && getSyncState(c).mode === 'auto';
+			});
 
-		var xhr = new XMLHttpRequest();
-		xhr.open('GET', urlObj.toString(), true);
-		if (env && env.nonce) xhr.setRequestHeader('X-WP-Nonce', env.nonce);
-		xhr.onreadystatechange = function () {
-			if (this.readyState === 4 && this.status === 200) {
-				var ts = String(parseJsonTextResponse(this.responseText) || '').trim();
-				if (ts && !ts.startsWith('<')) {
-					if (isInit === true) {
-						COMYLI.lastKnownMaxTs = ts;
-					} else if (COMYLI.lastKnownMaxTs && ts !== COMYLI.lastKnownMaxTs) {
-						COMYLI.lastKnownMaxTs = ts;
-						COMYLI.performLiveSync();
+		containers.forEach(function (container) {
+			if (!container) return;
+			var state = getSyncState(container);
+			var env = getComyliEnv(container);
+			var urlObj = buildSyncUrl('heartbeat', container, env);
+
+			var xhr = new XMLHttpRequest();
+			xhr.open('GET', urlObj.toString(), true);
+			if (env && env.nonce) xhr.setRequestHeader('X-WP-Nonce', env.nonce);
+			xhr.onreadystatechange = function () {
+				if (this.readyState === 4 && this.status === 200) {
+					state.errorCount = 0;
+					var token = String(parseJsonTextResponse(this.responseText) || '').trim();
+					if (token && !token.startsWith('<')) {
+						if (isInit === true || state.lastKnownMaxTs === null) {
+							state.lastKnownMaxTs = token;
+							COMYLI.lastKnownMaxTs = token;
+						} else if (token !== state.lastKnownMaxTs) {
+							state.lastKnownMaxTs = token;
+							COMYLI.lastKnownMaxTs = token;
+							COMYLI.performLiveSync(container);
+						}
 					}
 				}
-			}
-		};
-		xhr.send();
+			};
+			xhr.send();
+		});
 	};
 
-	COMYLI.performLiveSync = function () {
+	COMYLI.performLiveSync = function (targetContainer) {
 		if (!COMYLI.isReady) return;
-		var container = getPrimarySyncContainer();
+		var container = getSyncContainer(targetContainer);
 		if (!container) return;
+		var state = getSyncState(container);
+		if (state.inFlight) return;
+		state.inFlight = true;
 
 		var clientRows = {};
-		container.querySelectorAll('.formEdit').forEach(function (row) {
-			var pk = null;
-			var lc = null;
-			row.querySelectorAll('input').forEach(function (inp) {
-				if (inp.name.startsWith('prim') && inp.name !== 'primlastChanged' && inp.name !== 'primlstChanged' && inp.name !== 'primletzte_aenderung') {
-					pk = inp.value;
-				}
-				if (inp.name === 'lastChanged' || inp.name === 'lstChanged' || inp.name === 'letzte_aenderung') {
-					lc = inp.value;
-				}
-			});
-			if (pk && lc) {
-				clientRows[pk] = lc;
+		container.querySelectorAll('.formEdit, .formView').forEach(function (row) {
+			var ident = getRowIdentity(row);
+			if (ident.pk !== '') {
+				clientRows[ident.pk] = ident.lc;
 			}
 		});
 
@@ -1583,16 +1672,25 @@ COMYLI.isReady = true;
 		xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
 		xhr.onreadystatechange = function () {
 			if (this.readyState === 4) {
+				state.inFlight = false;
 				if (this.status === 200) {
 					try {
 						var data = JSON.parse(this.responseText);
+						state.errorCount = 0;
 						COMYLI.applySyncState(data, container);
 					} catch (e) {
+						state.errorCount++;
 						console.error('Live-Sync Parsing Error', e);
 					}
 				} else {
-					var btn = container.querySelector('.comyli-live-sync-btn');
-					if (btn) COMYLI.toggleLiveSync(btn);
+					state.errorCount++;
+					if (state.errorCount >= 3) {
+						state.mode = 'off';
+						COMYLI.syncMode = 'off';
+						COMYLI.stopTimers(container);
+						updateSyncBtnUi(container.querySelector('.comyli-live-sync-btn'), 'off');
+						toast('Live-Sync wurde nach Verbindungsfehlern pausiert.');
+					}
 				}
 			}
 		};
@@ -1601,35 +1699,31 @@ COMYLI.isReady = true;
 
 	COMYLI.applySyncState = function (data, targetContainer) {
 		if (!data || data.error) return;
-		var container = targetContainer || getPrimarySyncContainer();
+		var container = getSyncContainer(targetContainer);
 		if (!container) return;
 
+		var didMutate = false;
+
 		if (data.delete && data.delete.length > 0) {
-			container.querySelectorAll('.formEdit').forEach(function (row) {
-				var pk = null;
-				row.querySelectorAll('input[type="hidden"]').forEach(function (inp) {
-					if (inp.name.startsWith('prim') && inp.name !== 'primlastChanged' && inp.name !== 'primlstChanged' && inp.name !== 'primletzte_aenderung') {
-						pk = inp.value;
-					}
-				});
-				if (pk && data.delete.includes(pk)) {
+			var deleteIds = data.delete.map(String);
+			container.querySelectorAll('.formEdit, .formView').forEach(function (row) {
+				var ident = getRowIdentity(row);
+				if (ident.pk !== '' && deleteIds.includes(ident.pk)) {
 					row.remove();
+					didMutate = true;
 				}
 			});
+			updateBulkDelBtn(container);
 		}
 
 		if (data.upsert && data.upsert.length > 0) {
-			var formEditRows = container.querySelectorAll('.formEdit');
+			var existingRows = container.querySelectorAll('.formEdit, .formView');
 			data.upsert.forEach(function (upsertRow) {
+				var targetId = String(upsertRow.id);
 				var existingRow = null;
-				formEditRows.forEach(function (row) {
-					var pk = null;
-					row.querySelectorAll('input[type="hidden"]').forEach(function (inp) {
-						if (inp.name.startsWith('prim') && inp.name !== 'primlastChanged' && inp.name !== 'primlstChanged' && inp.name !== 'primletzte_aenderung') {
-							pk = inp.value;
-						}
-					});
-					if (pk === upsertRow.id) {
+				existingRows.forEach(function (row) {
+					var ident = getRowIdentity(row);
+					if (ident.pk === targetId) {
 						existingRow = row;
 					}
 				});
@@ -1637,11 +1731,10 @@ COMYLI.isReady = true;
 				if (existingRow) {
 					if (existingRow.isSaving || existingRow.needsSave) return;
 
-					var lc = null;
-					existingRow.querySelectorAll('input[name="lastChanged"], input[name="lstChanged"], input[name="letzte_aenderung"]').forEach(function (inp) {
-						lc = inp.value;
-					});
-					if (lc && upsertRow.ts && upsertRow.ts <= lc) return;
+					var identExisting = getRowIdentity(existingRow);
+					var serverTs = String(upsertRow.ts || '').replace(/\.\d+$/, '');
+					if (serverTs === identExisting.lc) return;
+					if (identExisting.lc && serverTs && serverTs < identExisting.lc) return;
 
 					if (existingRow.contains(document.activeElement)) {
 						existingRow.style.boxShadow = 'inset 0 0 0 2px #ef4444';
@@ -1654,6 +1747,7 @@ COMYLI.isReady = true;
 							existingRow.replaceWith(newRow);
 							newRow.style.backgroundColor = '#dcfce7';
 							setTimeout(function () { newRow.style.backgroundColor = ''; }, 2000);
+							didMutate = true;
 						}
 					}
 				} else {
@@ -1661,84 +1755,118 @@ COMYLI.isReady = true;
 					tempAdd.innerHTML = upsertRow.html;
 					var newRowAdd = tempAdd.firstElementChild;
 					if (newRowAdd) {
-						var formAdd = container.querySelector('.formAdd');
-						if (formAdd) {
-							container.insertBefore(newRowAdd, formAdd);
+						var currentDataRows = container.querySelectorAll('.formEdit, .formView');
+						var lastDataRow = currentDataRows.length ? currentDataRows[currentDataRows.length - 1] : null;
+						if (lastDataRow && lastDataRow.parentNode === container) {
+							lastDataRow.parentNode.insertBefore(newRowAdd, lastDataRow.nextSibling);
 						} else {
-							container.appendChild(newRowAdd);
+							var addForms = container.querySelectorAll('.formAdd');
+							var bottomFormAdd = addForms.length ? addForms[addForms.length - 1] : null;
+							if (bottomFormAdd && bottomFormAdd.previousElementSibling && bottomFormAdd.previousElementSibling.classList.contains('comyli-colnames-row')) {
+								container.appendChild(newRowAdd);
+							} else if (bottomFormAdd) {
+								container.insertBefore(newRowAdd, bottomFormAdd);
+							} else {
+								container.appendChild(newRowAdd);
+							}
 						}
 						newRowAdd.style.backgroundColor = '#dcfce7';
 						setTimeout(function () { newRowAdd.style.backgroundColor = ''; }, 2000);
+						didMutate = true;
 					}
 				}
 			});
 
-			COMYLI.initSelect2(container);
-			addAjaxTo(container.getElementsByClassName('formEdit'));
+			if (didMutate) {
+				COMYLI.initSelect2(container);
+				COMYLI.initCodeEditors(container);
+				addAjaxTo(container.getElementsByClassName('formEdit'));
+			}
 		}
 	};
 
-	COMYLI.triggerActiveSync = function () {
-		if (COMYLI.syncMode !== 'auto') return;
+	COMYLI.triggerActiveSync = function (targetContainer) {
+		var container = getSyncContainer(targetContainer);
+		if (!container || !container.querySelector('.comyli-live-sync-btn')) return;
+		var state = getSyncState(container);
+		if (state.mode !== 'auto') return;
 
-		COMYLI.stopTimers();
-		COMYLI.liveSyncInterval = setInterval(COMYLI.performLiveSync, 10000);
+		COMYLI.stopTimers(container);
+		state.liveSyncInterval = setInterval(function () {
+			COMYLI.performLiveSync(container);
+		}, 10000);
+		COMYLI.liveSyncInterval = state.liveSyncInterval;
 
-		if (COMYLI.highPrecisionTimeout) clearTimeout(COMYLI.highPrecisionTimeout);
-		COMYLI.highPrecisionTimeout = setTimeout(function () {
-			if (COMYLI.syncMode === 'auto') {
-				var btn = document.querySelector('.comyli-live-sync-btn');
-				if (btn) {
-					btn.innerHTML = '&#128259; Live-Sync (Auto)';
-					btn.style.backgroundColor = '#3b82f6';
-					btn.style.color = 'white';
-				}
-				COMYLI.startHeartbeat();
+		state.highPrecisionTimeout = setTimeout(function () {
+			if (state.mode === 'auto') {
+				updateSyncBtnUi(container.querySelector('.comyli-live-sync-btn'), 'auto');
+				COMYLI.startHeartbeat(container);
 			}
 		}, 60000);
 	};
 
 	COMYLI.toggleLiveSync = function (btn) {
-		if (COMYLI.syncMode === 'auto') {
+		var container = getSyncContainer(btn);
+		var state = getSyncState(container);
+		state.errorCount = 0;
+
+		if (state.mode === 'auto') {
+			state.mode = 'active';
 			COMYLI.syncMode = 'active';
-			btn.innerHTML = '&#128259; Live-Sync (An)';
-			btn.style.backgroundColor = '#22c55e';
-			btn.style.color = 'white';
-			COMYLI.stopTimers();
-			COMYLI.liveSyncInterval = setInterval(COMYLI.performLiveSync, 10000);
-			COMYLI.performLiveSync();
-		} else if (COMYLI.syncMode === 'active') {
+			updateSyncBtnUi(btn, 'active');
+			COMYLI.stopTimers(container);
+			state.liveSyncInterval = setInterval(function () {
+				COMYLI.performLiveSync(container);
+			}, 10000);
+			COMYLI.liveSyncInterval = state.liveSyncInterval;
+			COMYLI.performLiveSync(container);
+		} else if (state.mode === 'active') {
+			state.mode = 'off';
 			COMYLI.syncMode = 'off';
-			btn.innerHTML = '&#128259; Live-Sync (Aus)';
-			btn.style.backgroundColor = '';
-			btn.style.color = '';
-			COMYLI.stopTimers();
+			updateSyncBtnUi(btn, 'off');
+			COMYLI.stopTimers(container);
 		} else {
+			state.mode = 'auto';
 			COMYLI.syncMode = 'auto';
-			btn.innerHTML = '&#128259; Live-Sync (Auto)';
-			btn.style.backgroundColor = '#3b82f6';
-			btn.style.color = 'white';
-			COMYLI.stopTimers();
-			COMYLI.startHeartbeat();
+			updateSyncBtnUi(btn, 'auto');
+			COMYLI.startHeartbeat(container);
+		}
+	};
+
+	COMYLI.initLiveSyncContainer = function (container) {
+		if (!container) return;
+		var btn = container.querySelector('.comyli-live-sync-btn');
+		if (!btn) return;
+		var state = getSyncState(container);
+		state.errorCount = 0;
+		state.lastKnownMaxTs = null;
+		COMYLI.stopTimers(container);
+		updateSyncBtnUi(btn, state.mode);
+		if (state.mode === 'auto') {
+			COMYLI.startHeartbeat(container);
+		} else if (state.mode === 'active') {
+			state.liveSyncInterval = setInterval(function () {
+				COMYLI.performLiveSync(container);
+			}, 10000);
+			COMYLI.performLiveSync(container);
 		}
 	};
 
 	document.addEventListener('visibilitychange', function () {
-		if (COMYLI.syncMode === 'auto' && !document.hidden) {
-			COMYLI.performHeartbeat();
+		if (!document.hidden) {
+			document.querySelectorAll('.table.select.comyli').forEach(function (c) {
+				if (c.querySelector('.comyli-live-sync-btn') && getSyncState(c).mode === 'auto') {
+					COMYLI.performHeartbeat(false, c);
+				}
+			});
 		}
 	});
 
 	function bootstrapFrontend() {
 		COMYLI.initTable(document);
-		var btn = document.querySelector('.comyli-live-sync-btn');
-		if (btn) {
-			COMYLI.syncMode = 'auto';
-			btn.innerHTML = '&#128259; Live-Sync (Auto)';
-			btn.style.backgroundColor = '#3b82f6';
-			btn.style.color = 'white';
-			COMYLI.startHeartbeat();
-		}
+		document.querySelectorAll('.table.select.comyli').forEach(function (c) {
+			COMYLI.initLiveSyncContainer(c);
+		});
 	}
 
 	if (document.readyState === 'interactive' || document.readyState === 'complete') {
