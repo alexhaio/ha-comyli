@@ -4,7 +4,7 @@ Tags: mysql, admin, table, crud, gutenberg
 Requires at least: 6.6
 Requires PHP: 8.0
 Tested up to: 7.1
-Stable tag: 3.6.7
+Stable tag: 3.6.8
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -89,6 +89,9 @@ Note: Placeholders are automatically escaped and quoted as SQL literals where ap
 4. Add tables or queries via Gutenberg blocks, shortcode `[comyli_table query="MyQuery" layout="clean"]`, or in PHP via `echo comyli_render(['query' => 'MyQuery']);`.
 
 == Changelog ==
+
+= 3.6.8 =
+* Fixed: Live-Sync (`performLiveSync`) and `performHeartbeat` (`sql-admin/functions.js`) now preserve active filter, fulltext search, sort, pagination, and limit parameters from `window.location.search`, preventing unfiltered rows from being loaded into filtered frontend views after editing.
 
 = 3.6.7 =
 * Fixed: Table, query, and `access_rules` custom CSS (`_comyli_custom_css`) is now enqueued via a fresh late handle (`comyli-custom-css-*`) instead of `wp_add_inline_style('TAwp_CSS', ...)`, preventing WordPress from silently dropping inline CSS when `TAwp_CSS` was already printed in `wp_head()`.

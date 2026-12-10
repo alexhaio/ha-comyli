@@ -1502,14 +1502,17 @@ COMYLI.isReady = true;
 		return btn ? btn.closest('.table.select.comyli') : document.querySelector('.table.select.comyli');
 	}
 
-	COMYLI.performHeartbeat = function (isInit) {
-		if (document.hidden) return;
-		var container = getPrimarySyncContainer();
-		var env = getComyliEnv(container);
-
+	function buildSyncUrl(endpoint, container, env) {
 		var urlObj;
 		if (env && env.restUrl) {
-			urlObj = new URL(env.restUrl + 'heartbeat', window.location.origin);
+			urlObj = new URL(env.restUrl + endpoint, window.location.origin);
+			var currentParams = new URLSearchParams(window.location.search);
+			currentParams.forEach(function (value, key) {
+				if (key === 'action' || key === 'comyli_id' || key === 'comyli_ctx' || key === 'noInterface' || key === 'Y3N2' || key === 'aW1n') {
+					return;
+				}
+				urlObj.searchParams.append(key, value);
+			});
 			if (env.postId) urlObj.searchParams.set('comyli_id', env.postId);
 			if (env.ctx) urlObj.searchParams.set('comyli_ctx', env.ctx);
 		} else {
@@ -1517,10 +1520,18 @@ COMYLI.isReady = true;
 			var hashIndex = uri.indexOf('#');
 			if (hashIndex > -1) uri = uri.substring(0, hashIndex);
 			urlObj = new URL(uri);
-			urlObj.searchParams.set('action', 'heartbeat');
+			urlObj.searchParams.set('action', endpoint);
 		}
 		var tbl = _get('table');
 		if (tbl) urlObj.searchParams.set(base64url_encode('table'), tbl);
+		return urlObj;
+	}
+
+	COMYLI.performHeartbeat = function (isInit) {
+		if (document.hidden) return;
+		var container = getPrimarySyncContainer();
+		var env = getComyliEnv(container);
+		var urlObj = buildSyncUrl('heartbeat', container, env);
 
 		var xhr = new XMLHttpRequest();
 		xhr.open('GET', urlObj.toString(), true);
@@ -1564,20 +1575,7 @@ COMYLI.isReady = true;
 		});
 
 		var env = getComyliEnv(container);
-		var urlObj;
-		if (env && env.restUrl) {
-			urlObj = new URL(env.restUrl + 'syncState', window.location.origin);
-			if (env.postId) urlObj.searchParams.set('comyli_id', env.postId);
-			if (env.ctx) urlObj.searchParams.set('comyli_ctx', env.ctx);
-		} else {
-			var uri = window.location.href;
-			var hashIndex = uri.indexOf('#');
-			if (hashIndex > -1) uri = uri.substring(0, hashIndex);
-			urlObj = new URL(uri);
-			urlObj.searchParams.set('action', 'syncState');
-		}
-		var tbl = _get('table');
-		if (tbl) urlObj.searchParams.set(base64url_encode('table'), tbl);
+		var urlObj = buildSyncUrl('syncState', container, env);
 
 		var xhr = new XMLHttpRequest();
 		xhr.open('POST', urlObj.toString(), true);
