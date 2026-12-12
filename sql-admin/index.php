@@ -68,6 +68,17 @@ class Security {
         }
         return $value;
     }
+
+    /**
+     * Reads a scalar request value, applies unslash(), and rejects arrays/non-scalars cleanly.
+     */
+    public static function getScalarParam(array $source, string $key, string $default = ''): string {
+        if (!isset($source[$key]) || !is_scalar($source[$key])) {
+            return $default;
+        }
+        $val = self::unslash((string)$source[$key]);
+        return is_scalar($val) ? (string)$val : $default;
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -171,7 +182,7 @@ class ConfigHandler {
 
     public function __construct(array $override = []) {
         $defaults = [
-            'version' => 30700,
+            'version' => 30701,
             'sqlLogDuration' => 60 * 60 * 24 * 7,
             'path' => [
                 'codejar' => 'assets/codejar.js',
@@ -493,7 +504,7 @@ class FieldHandler {
                         return self::escapeSqlLiteral($userName, $config);
                     }
                     if (!empty($m[1])) {
-                        $val = (isset($_GET[$m[1]]) && is_scalar($_GET[$m[1]])) ? Security::unslash((string)$_GET[$m[1]]) : '';
+                        $val = Security::getScalarParam($_GET, $m[1]);
                         return self::escapeSqlLiteral($val, $config);
                     }
                     if (!empty($m[2]) && array_key_exists($m[2], $paramMap)) {
@@ -621,8 +632,8 @@ class FilterHandler {
 
         // Volltextsuche (Search row)
         $searchKey = Security::base64urlEncode('search');
-        if (isset($_GET[$searchKey]) && is_scalar($_GET[$searchKey]) && $_GET[$searchKey] !== '') {
-            $search = (string)Security::unslash((string)$_GET[$searchKey]);
+        $search = Security::getScalarParam($_GET, $searchKey);
+        if ($search !== '') {
             $orClauses = [];
             foreach ($fields as $field) {
                 // only search text/string fields or numeric
@@ -644,12 +655,10 @@ class FilterHandler {
             $keyFrom = Security::base64urlEncode("whereA01from_" . $field['name']);
             $keyTo = Security::base64urlEncode("whereA01to_" . $field['name']);
             
-            $rawFrom = (isset($_GET[$keyFrom]) && is_scalar($_GET[$keyFrom])) ? (string)$_GET[$keyFrom] : '';
-            $rawTo = (isset($_GET[$keyTo]) && is_scalar($_GET[$keyTo])) ? (string)$_GET[$keyTo] : '';
+            $valFrom = Security::getScalarParam($_GET, $keyFrom);
+            $valTo = Security::getScalarParam($_GET, $keyTo);
             // Handle Date Ranges
-            if ($rawFrom !== '' || $rawTo !== '') {
-                $valFrom = $rawFrom !== '' ? (string)Security::unslash($rawFrom) : '';
-                $valTo = $rawTo !== '' ? (string)Security::unslash($rawTo) : '';
+            if ($valFrom !== '' || $valTo !== '') {
                 
                 if ($valFrom !== '' && $valTo !== '') {
                     $where[] = "`" . $field['name'] . "` BETWEEN ? AND ?";
@@ -667,8 +676,7 @@ class FilterHandler {
                 }
             }
             // Normal field handling
-            elseif (isset($_GET[$key]) && is_scalar($_GET[$key]) && $_GET[$key] !== '') {
-                $val = (string)Security::unslash((string)$_GET[$key]);
+            elseif (($val = Security::getScalarParam($_GET, $key)) !== '') {
                 
                 if (preg_match('/^(<=|>=|<|>|!=|=)\s*(.+)$/', trim($val), $matches)) {
                     $op = $matches[1];
@@ -765,8 +773,8 @@ class HtmlRenderer {
         if (in_array($type, [7, 10, 12])) {
             $keyFrom = Security::base64urlEncode("whereA01from_" . $info['name']);
             $keyTo = Security::base64urlEncode("whereA01to_" . $info['name']);
-            $valFrom = isset($_GET[$keyFrom]) ? Security::escapeAttr((string)Security::unslash($_GET[$keyFrom])) : '';
-            $valTo = isset($_GET[$keyTo]) ? Security::escapeAttr((string)Security::unslash($_GET[$keyTo])) : '';
+            $valFrom = Security::escapeAttr(Security::getScalarParam($_GET, $keyFrom));
+            $valTo = Security::escapeAttr(Security::getScalarParam($_GET, $keyTo));
 
             $out = "<div style='display:flex; flex-direction:column; gap:4px; width:100%;'>";
             $out .= "<div style='display:flex; align-items:center;'><span style='font-size:0.8em; margin-right:4px; width:25px; color:#64748b;'>Von</span> <input $fAttr class='filter' name='" . Security::escapeAttr($keyFrom) . "' type='date' value='$valFrom' style='font-size:0.9em; padding:2px; flex:1;' /></div>";
@@ -1352,7 +1360,7 @@ class HtmlRenderer {
         // Search & Filter Rows
         if ($this->config->get('filter')) {
             $searchKey = Security::base64urlEncode('search');
-            $searchValue = isset($_GET[$searchKey]) ? (string)Security::unslash($_GET[$searchKey]) : '';
+            $searchValue = Security::getScalarParam($_GET, $searchKey);
             $out .= "<div class='tr comyli-no-print searchRow'>";
             $out .= "<div class='td comyli-search-cell' data-col='_actions'><input form='" . Security::escapeAttr($fspId) . "' type='submit' value='Suchen &#9775;'><div class='volltextsuche'><input form='" . Security::escapeAttr($fspId) . "' name='" . Security::escapeAttr($searchKey) . "' value='" . Security::escapeAttr($searchValue) . "' placeholder='Volltextsuche'></div></div>";
             foreach ($visibleFieldNames as $vCol) {
@@ -1365,7 +1373,7 @@ class HtmlRenderer {
                 if (!$this->isColVisible($table, $field['name'])) continue;
 
                 $key = Security::base64urlEncode("whereA01" . $field['name']);
-                $val = isset($_GET[$key]) ? (string)Security::unslash($_GET[$key]) : '';
+                $val = Security::getScalarParam($_GET, $key);
                 $out .= "<div class='td filterCell' data-col='" . Security::escapeAttr($field['name']) . "'>";
                 if ($field['type'] != 252 || !($field['flag']['binary'] ?? false)) {
                     $out .= $this->renderFilterField($field, $val, $key, $fspId);
@@ -1376,8 +1384,8 @@ class HtmlRenderer {
         }
 
         // 1. Header
-        $currentOrder = (isset($_GET[$orderKey]) && is_scalar($_GET[$orderKey])) ? (string)Security::unslash((string)$_GET[$orderKey]) : '';
-        $currentDir = strtoupper((isset($_GET[$dirKey]) && is_scalar($_GET[$dirKey])) ? (string)Security::unslash((string)$_GET[$dirKey]) : '');
+        $currentOrder = Security::getScalarParam($_GET, $orderKey);
+        $currentDir = strtoupper(Security::getScalarParam($_GET, $dirKey));
         if ($currentOrder === '' && $qryName === '' && $this->config->get('default_order')) {
             $currentOrder = (string)$this->config->get('default_order');
             $currentDir = strtoupper((string)($this->config->get('default_dir') ?: 'ASC'));
@@ -1838,7 +1846,7 @@ class App {
         Security::setConfig($this->config);
 
         $noInterfaceKey = Security::base64urlEncode('noInterface');
-        if (isset($_GET[$noInterfaceKey]) && Security::unslash($_GET[$noInterfaceKey]) == 1) {
+        if (Security::getScalarParam($_GET, $noInterfaceKey) == 1) {
             $this->config->set('noInterface', 1);
         }
 
@@ -1990,8 +1998,8 @@ class App {
         }
 
         // Handle Routing
-        $isCsv = (isset($_GET[Security::base64urlEncode('csv')]) ? Security::unslash($_GET[Security::base64urlEncode('csv')]) : '') === '1';
-        $isImg = (isset($_GET[Security::base64urlEncode('img')]) ? Security::unslash($_GET[Security::base64urlEncode('img')]) : '') === '1';
+        $isCsv = Security::getScalarParam($_GET, Security::base64urlEncode('csv')) === '1';
+        $isImg = Security::getScalarParam($_GET, Security::base64urlEncode('img')) === '1';
 
         if ($isCsv && $this->config->get('csvExport')) {
             $this->renderCsv($table);
@@ -2073,8 +2081,8 @@ class App {
         // Sorting
         $orderKey = Security::base64urlEncode('order');
         $dirKey = Security::base64urlEncode('d');
-        $orderBy = isset($_GET[$orderKey]) ? (string)Security::unslash($_GET[$orderKey]) : '';
-        $dir = strtoupper(isset($_GET[$dirKey]) ? (string)Security::unslash($_GET[$dirKey]) : '');
+        $orderBy = Security::getScalarParam($_GET, $orderKey);
+        $dir = strtoupper(Security::getScalarParam($_GET, $dirKey));
 
         $orderSql = '';
         if (!empty($orderBy) && in_array($dir, ['ASC', 'DESC'], true)) {
@@ -2156,7 +2164,7 @@ class App {
 
     private function getRequestedTable(): string {
         $tables = $this->getConfiguredTables();
-        $raw = isset($_GET[Security::base64urlEncode('table')]) ? (string)Security::unslash($_GET[Security::base64urlEncode('table')]) : '';
+        $raw = Security::getScalarParam($_GET, Security::base64urlEncode('table'));
         if ($raw === '') {
             $raw = (string)($this->config->get('table', '') ?: $this->config->get('stdTbl', ''));
         }
@@ -2189,8 +2197,9 @@ class App {
     }
 
     private function getRequestedQuery(): string {
-        if (isset($_GET[Security::base64urlEncode('qry')])) {
-            $raw = (string)Security::unslash($_GET[Security::base64urlEncode('qry')]);
+        $qryKey = Security::base64urlEncode('qry');
+        if (isset($_GET[$qryKey])) {
+            $raw = Security::getScalarParam($_GET, $qryKey);
             $decoded = Security::base64urlDecode($raw);
             if ($decoded !== '' && Security::base64urlEncode($decoded) === rtrim($raw, '=')) {
                 return $decoded;
@@ -2207,7 +2216,7 @@ class App {
             header('Content-Type: application/json; charset=utf-8');
         }
 
-        $clientRowsJson = isset($_POST['clientRows']) ? (string)Security::unslash($_POST['clientRows']) : '{}';
+        $clientRowsJson = Security::getScalarParam($_POST, 'clientRows', '{}');
         $clientRows = json_decode($clientRowsJson, true) ?: [];
 
         $htmlRenderer = new HtmlRenderer($this->config, $this->db);
@@ -2498,10 +2507,10 @@ class App {
         // Pagination logic (clamp page against totalRows BEFORE executing paginated query)
         $pageKey = Security::base64urlEncode('page');
         $limitKey = Security::base64urlEncode('limit');
-        $page = (isset($_GET[$pageKey]) && is_scalar($_GET[$pageKey])) ? (int)Security::unslash((string)$_GET[$pageKey]) : 0;
+        $page = (int)Security::getScalarParam($_GET, $pageKey, '0');
         if ($page < 0) $page = 0;
 
-        $limit = (isset($_GET[$limitKey]) && is_scalar($_GET[$limitKey])) ? (int)Security::unslash((string)$_GET[$limitKey]) : (int)$this->config->get('limit', 100);
+        $limit = isset($_GET[$limitKey]) ? (int)Security::getScalarParam($_GET, $limitKey, (string)$this->config->get('limit', 100)) : (int)$this->config->get('limit', 100);
         if ($limit <= 0) $limit = 100;
 
         $countSql = "SELECT COUNT(*) $fromClause" . $filterData['sql'];
@@ -2517,8 +2526,8 @@ class App {
         // Sorting
         $orderKey = Security::base64urlEncode('order');
         $dirKey = Security::base64urlEncode('d');
-        $orderBy = (isset($_GET[$orderKey]) && is_scalar($_GET[$orderKey])) ? (string)Security::unslash((string)$_GET[$orderKey]) : '';
-        $dir = strtoupper((isset($_GET[$dirKey]) && is_scalar($_GET[$dirKey])) ? (string)Security::unslash((string)$_GET[$dirKey]) : '');
+        $orderBy = Security::getScalarParam($_GET, $orderKey);
+        $dir = strtoupper(Security::getScalarParam($_GET, $dirKey));
         if ($orderBy === '' && !$isQuery && $this->config->get('default_order')) {
             $orderBy = (string)$this->config->get('default_order');
             $dir = strtoupper((string)($this->config->get('default_dir') ?: 'ASC'));

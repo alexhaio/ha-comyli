@@ -3,8 +3,8 @@ Contributors: alexhaio, ha
 Tags: mysql, admin, table, crud, gutenberg
 Requires at least: 6.6
 Requires PHP: 8.0
-Tested up to: 7.1
-Stable tag: 3.7.0
+Tested up to: 7.2
+Stable tag: 3.7.1
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -89,6 +89,10 @@ Note: Placeholders are automatically escaped and quoted as SQL literals where ap
 4. Add tables or queries via Gutenberg blocks, shortcode `[comyli_table query="MyQuery" layout="clean"]`, or in PHP via `echo comyli_render(['query' => 'MyQuery']);`.
 
 == Changelog ==
+
+= 3.7.1 =
+* Fixed: Added unified `Security::getScalarParam()` helper across all `$_GET`/`$_POST` parameter reads in `sql-admin/index.php` (including filter, search, date-range, sort, export, table/query routing, and Live-Sync `clientRows`) to prevent PHP 8 `Array to string conversion` warnings on array-shaped query parameters.
+* Updated: Bumped `Tested up to` metadata to WordPress `7.2`.
 
 = 3.7.0 =
 * Security: Excluded `comyli` CPT from site search and RSS feeds/excerpts, and stripped `dbpass` from `wp_posts.post_content` so credentials only reside in `_comyli_dbpass` post meta.
