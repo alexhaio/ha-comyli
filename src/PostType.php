@@ -717,23 +717,29 @@ class PostType {
             }
         } elseif ($column === 'comyli_queries_count') {
             if (self::$queryCountsCache === null) {
-                global $wpdb;
-                self::$queryCountsCache = [];
-                if ($wpdb) {
-                    $rows = $wpdb->get_results($wpdb->prepare(
-                        "SELECT pm.meta_value AS table_id, COUNT(p.ID) AS cnt
-                         FROM {$wpdb->postmeta} pm
-                         INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id
-                         WHERE pm.meta_key = %s AND p.post_type = %s AND p.post_status IN ('publish', 'draft')
-                         GROUP BY pm.meta_value",
-                        QueryManager::META_TABLE_ID,
-                        QueryManager::POST_TYPE
-                    ));
-                    if (is_array($rows)) {
-                        foreach ($rows as $r) {
-                            self::$queryCountsCache[(int)$r->table_id] = (int)$r->cnt;
+                $cachedCounts = wp_cache_get('ha_comyli_query_counts', 'ha_comyli');
+                if (is_array($cachedCounts)) {
+                    self::$queryCountsCache = $cachedCounts;
+                } else {
+                    global $wpdb;
+                    self::$queryCountsCache = [];
+                    if ($wpdb) {
+                        $rows = $wpdb->get_results($wpdb->prepare(
+                            "SELECT pm.meta_value AS table_id, COUNT(p.ID) AS cnt
+                             FROM {$wpdb->postmeta} pm
+                             INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id
+                             WHERE pm.meta_key = %s AND p.post_type = %s AND p.post_status IN ('publish', 'draft')
+                             GROUP BY pm.meta_value",
+                            QueryManager::META_TABLE_ID,
+                            QueryManager::POST_TYPE
+                        ));
+                        if (is_array($rows)) {
+                            foreach ($rows as $r) {
+                                self::$queryCountsCache[(int)$r->table_id] = (int)$r->cnt;
+                            }
                         }
                     }
+                    wp_cache_set('ha_comyli_query_counts', self::$queryCountsCache, 'ha_comyli', 30);
                 }
             }
             $count = self::$queryCountsCache[(int)$post_id] ?? 0;

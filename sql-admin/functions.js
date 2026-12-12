@@ -57,14 +57,46 @@ COMYLI.isReady = true;
 	}
 
 	function getActiveTableParam(el) {
-		var tableEl = (el && typeof el.closest === 'function')
-			? (el.classList && el.classList.contains('comyli') ? el : el.closest('.table.select.comyli'))
-			: null;
+		var tableEl = null;
+		if (el && typeof el.closest === 'function') {
+			if (el.classList && el.classList.contains('comyli')) {
+				tableEl = el;
+			} else {
+				tableEl = el.closest('.table.select.comyli');
+				if (!tableEl) {
+					var layout = el.closest('.comyli-layout');
+					if (layout) tableEl = layout.querySelector('.table.select.comyli');
+				}
+			}
+		}
 		if (tableEl && tableEl.dataset && tableEl.dataset.activeTable) {
 			return base64url_encode(tableEl.dataset.activeTable);
 		}
 		var tbl = _get('table');
 		return (tbl !== undefined && tbl !== 'undefined') ? tbl : undefined;
+	}
+
+	function buildMergedFormUrl(formEl) {
+		var params = new URLSearchParams(window.location.search);
+		var candidates = Array.prototype.slice.call(formEl.querySelectorAll('input, select, textarea'));
+		if (formEl.id) {
+			var selector = '[form="' + (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(formEl.id) : formEl.id.replace(/"/g, '\\"')) + '"]';
+			candidates = candidates.concat(Array.prototype.slice.call(document.querySelectorAll(selector)));
+		}
+		var managedNames = new Set();
+		candidates.forEach(function (ctrl) {
+			if (ctrl.name) {
+				managedNames.add(ctrl.name);
+			}
+		});
+		managedNames.forEach(function (name) {
+			params.delete(name);
+		});
+		$.each($(formEl).serializeArray(), function (_, field) {
+			params.append(field.name, field.value);
+		});
+		var qs = params.toString();
+		return qs ? ('?' + qs) : window.location.pathname;
 	}
 
 	function getComyliEnv(el) {
@@ -914,7 +946,7 @@ COMYLI.isReady = true;
 				var allTables = Array.from(document.querySelectorAll('.table.select.comyli'));
 				var tableIndex = tableEl ? allTables.indexOf(tableEl) : 0;
 
-				var url = '?' + $(formEl).serialize();
+				var url = buildMergedFormUrl(formEl);
 				var tableWrapper = tableEl ? $(tableEl).parent() : $('.table.select.comyli').parent();
 				tableWrapper.css('opacity', '0.5');
 

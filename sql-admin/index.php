@@ -182,7 +182,7 @@ class ConfigHandler {
 
     public function __construct(array $override = []) {
         $defaults = [
-            'version' => 30701,
+            'version' => 30702,
             'sqlLogDuration' => 60 * 60 * 24 * 7,
             'path' => [
                 'codejar' => 'assets/codejar.js',
@@ -1918,7 +1918,7 @@ class App {
         }
 
         // Handle POST Actions
-        $reqMethod = isset($_SERVER['REQUEST_METHOD']) ? strtoupper((string)$_SERVER['REQUEST_METHOD']) : '';
+        $reqMethod = strtoupper(Security::getScalarParam($_SERVER, 'REQUEST_METHOD'));
         if ($reqMethod === 'POST' && !empty($table) && !$isQuery && $this->config->get('edit')) {
             $res = $this->db->query("SELECT * FROM `$table` LIMIT 0");
             $fields = [];
@@ -2285,7 +2285,7 @@ class App {
     private function renderUi(string $table): void {
         if ($this->config->get('noInterface')) return;
 
-        $reqMethod = isset($_SERVER['REQUEST_METHOD']) ? strtoupper((string)$_SERVER['REQUEST_METHOD']) : '';
+        $reqMethod = strtoupper(Security::getScalarParam($_SERVER, 'REQUEST_METHOD'));
         $isSyncState = (isset($_GET['action']) && $_GET['action'] === 'syncState' && $reqMethod === 'POST');
 
         if (!$isSyncState) {

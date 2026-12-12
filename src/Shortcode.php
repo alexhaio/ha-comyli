@@ -524,7 +524,7 @@ class Shortcode {
             $combinedCss = implode("\n", array_unique($cssParts));
             if ($combinedCss !== '') {
                 $cleanCss = trim((string)preg_replace('/<\/?\s*style\b[^>]*>/i', '', $combinedCss));
-                $strippedCss = function_exists('wp_strip_all_tags') ? wp_strip_all_tags($cleanCss) : strip_tags($cleanCss);
+                $strippedCss = wp_strip_all_tags($cleanCss);
                 if ($strippedCss !== '' && function_exists('wp_register_style') && function_exists('wp_enqueue_style') && function_exists('wp_add_inline_style')) {
                     $cssHandle = 'comyli-custom-css-' . $inlineAssetSeq;
                     wp_register_style($cssHandle, false, ['TAwp_CSS'], $assetVersion);

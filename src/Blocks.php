@@ -169,7 +169,13 @@ class Blocks {
         $tables = [];
         $canManageOptions = function_exists('current_user_can') && current_user_can('manage_options');
         if ($wpdb && $canManageOptions) {
-            $rawTables = $wpdb->get_col("SHOW TABLES");
+            $rawTables = wp_cache_get('ha_comyli_wp_tables', 'ha_comyli');
+            if ($rawTables === false) {
+                $rawTables = $wpdb->get_col("SHOW TABLES");
+                if (is_array($rawTables)) {
+                    wp_cache_set('ha_comyli_wp_tables', $rawTables, 'ha_comyli', 60);
+                }
+            }
             if ($rawTables) {
                 $tables = $rawTables;
             }

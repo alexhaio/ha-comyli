@@ -4,7 +4,7 @@ Tags: mysql, admin, table, crud, gutenberg
 Requires at least: 6.6
 Requires PHP: 8.0
 Tested up to: 7.2
-Stable tag: 3.7.1
+Stable tag: 3.7.2
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -89,6 +89,11 @@ Note: Placeholders are automatically escaped and quoted as SQL literals where ap
 4. Add tables or queries via Gutenberg blocks, shortcode `[comyli_table query="MyQuery" layout="clean"]`, or in PHP via `echo comyli_render(['query' => 'MyQuery']);`.
 
 == Changelog ==
+
+= 3.7.2 =
+* Fixed: Preserved non-form query parameters (such as `?p=` or sibling table parameters) in `COMYLI.buildMergedFormUrl()` when submitting filter/sort/pagination via `history.pushState()`, and strengthened `getActiveTableParam()` `.comyli-layout` container resolution (`sql-admin/functions.js`).
+* Fixed: Replaced `strip_tags()` with `wp_strip_all_tags()` (`src/Shortcode.php`), added `wp_unslash()` + `sanitize_text_field()` to `REQUEST_URI` (`src/ConfigResolver.php`), `comyli_query_nonce` (`src/QueryManager.php`), and `Security::getScalarParam($_SERVER, 'REQUEST_METHOD')` (`sql-admin/index.php`).
+* Improved: Encapsulated `uninstall.php` logic in `ha_comyli_uninstall()` and added `wp_cache_*` caching for admin/block metadata lookups (`src/Blocks.php`, `src/PostType.php`).
 
 = 3.7.1 =
 * Fixed: Added unified `Security::getScalarParam()` helper across all `$_GET`/`$_POST` parameter reads in `sql-admin/index.php` (including filter, search, date-range, sort, export, table/query routing, and Live-Sync `clientRows`) to prevent PHP 8 `Array to string conversion` warnings on array-shaped query parameters.

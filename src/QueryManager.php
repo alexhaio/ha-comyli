@@ -836,7 +836,8 @@ class QueryManager {
      */
     public function filterPostData(array $data, array $postarr): array {
         if (($data['post_type'] ?? '') === self::POST_TYPE && isset($_POST['comyli_sql_code'])) {
-            if (isset($_POST['comyli_query_nonce']) && wp_verify_nonce($_POST['comyli_query_nonce'], 'comyli_save_query_meta')) {
+            $queryNonce = isset($_POST['comyli_query_nonce']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_query_nonce'])) : '';
+            if ($queryNonce !== '' && wp_verify_nonce($queryNonce, 'comyli_save_query_meta')) {
                 // wp_insert_post() expects slashed data and applies wp_unslash() internally
                 $data['post_content'] = wp_slash(wp_unslash($_POST['comyli_sql_code']));
             }

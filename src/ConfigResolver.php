@@ -156,8 +156,9 @@ class ConfigResolver {
             }
         }
 
+        $requestUri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash((string)$_SERVER['REQUEST_URI'])) : '';
         $isLightweightAction = (isset($_GET['action']) && $_GET['action'] === 'heartbeat')
-            || (isset($_SERVER['REQUEST_URI']) && str_contains((string)$_SERVER['REQUEST_URI'], '/comyli/v1/heartbeat'));
+            || ($requestUri !== '' && str_contains($requestUri, '/comyli/v1/heartbeat'));
 
         // 6. Foreign Keys
         if (!$isLightweightAction && !empty($advancedConfig['foreign_keys']) && is_array($advancedConfig['foreign_keys'])) {
