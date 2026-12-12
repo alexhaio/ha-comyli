@@ -53,7 +53,18 @@ COMYLI.isReady = true;
 	}
 
 	function getScriptAddr() {
-		return '//' + window.location.hostname + window.location.pathname;
+		return window.location.protocol + '//' + window.location.host + window.location.pathname;
+	}
+
+	function getActiveTableParam(el) {
+		var tableEl = (el && typeof el.closest === 'function')
+			? (el.classList && el.classList.contains('comyli') ? el : el.closest('.table.select.comyli'))
+			: null;
+		if (tableEl && tableEl.dataset && tableEl.dataset.activeTable) {
+			return base64url_encode(tableEl.dataset.activeTable);
+		}
+		var tbl = _get('table');
+		return (tbl !== undefined && tbl !== 'undefined') ? tbl : undefined;
 	}
 
 	function getComyliEnv(el) {
@@ -74,14 +85,19 @@ COMYLI.isReady = true;
 		return typeof window.COMYLI_ENV !== 'undefined' ? window.COMYLI_ENV : null;
 	}
 
-	function findFormFieldByName(form, name) {
+	function findFormFieldByName(form, name, preferNonHidden) {
 		if (!form || !form.elements) return null;
+		var fallback = null;
 		for (var i = 0; i < form.elements.length; i++) {
-			if (form.elements[i].name === name) {
-				return form.elements[i];
+			var el = form.elements[i];
+			if (el.name === name) {
+				if (!preferNonHidden || el.type !== 'hidden') {
+					return el;
+				}
+				if (!fallback) fallback = el;
 			}
 		}
-		return null;
+		return fallback;
 	}
 
 	function submitFilterForm(form) {
@@ -161,20 +177,21 @@ COMYLI.isReady = true;
 			var isVisuallyHidden = td && window.getComputedStyle(td).display === 'none';
 			var hiddenHint = isVisuallyHidden ? ' (aktuell ausgeblendet &ndash; &uuml;ber &bdquo;Spalten&ldquo; einblenden)' : '';
 
+			var colLabel = e.name || (e.dataset && e.dataset.label) || '';
 			if ((e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') && e.required && e.value === '') {
-				toast('Spalte "' + escapeHtml(e.name) + '" muss gef&uuml;llt sein.' + hiddenHint);
+				toast('Spalte "' + escapeHtml(colLabel) + '" muss gef&uuml;llt sein.' + hiddenHint);
 				return false;
 			}
 			if (e.tagName === 'SELECT' && e.required) {
 				var selVal = (e.selectedIndex >= 0 && e.options[e.selectedIndex]) ? e.options[e.selectedIndex].value : '';
 				if (selVal === '') {
-					toast('Spalte "' + escapeHtml(e.name) + '" muss gef&uuml;llt sein.' + hiddenHint);
+					toast('Spalte "' + escapeHtml(colLabel) + '" muss gef&uuml;llt sein.' + hiddenHint);
 					return false;
 				}
 			}
 
 			if (e.validity && !e.validity.valid) {
-				toast('Spalte "' + escapeHtml(e.name) + '" entspricht nicht dem vorgegebenen Format: ' + escapeHtml(e.pattern || '') + hiddenHint);
+				toast('Spalte "' + escapeHtml(colLabel) + '" entspricht nicht dem vorgegebenen Format: ' + escapeHtml(e.pattern || '') + hiddenHint);
 				return false;
 			}
 		}
@@ -186,9 +203,11 @@ COMYLI.isReady = true;
 		for (var i = 0; i < form.elements.length; i++) {
 			var e = form.elements[i];
 			if (e.name && e.name.substr(0, 4) === 'prim') {
-				var primNew = findFormFieldByName(form, e.name.substr(4));
+				var primNew = findFormFieldByName(form, e.name.substr(4), true);
 				if (!primNew) continue;
-				if (primNew.tagName === 'INPUT' || primNew.tagName === 'TEXTAREA') {
+				if (primNew.type === 'checkbox') {
+					e.value = primNew.checked ? (primNew.value || '1') : '0';
+				} else if (primNew.tagName === 'INPUT' || primNew.tagName === 'TEXTAREA') {
 					e.value = primNew.value;
 				} else if (primNew.tagName === 'SELECT' && primNew.selectedIndex >= 0 && primNew.options[primNew.selectedIndex]) {
 					e.value = primNew.options[primNew.selectedIndex].value;
@@ -239,7 +258,7 @@ COMYLI.isReady = true;
 		};
 
 		var env = getComyliEnv(form);
-		var tbl = _get('table');
+		var tbl = getActiveTableParam(form);
 		var tblParam = (tbl !== undefined && tbl !== 'undefined') ? '&' + base64url_encode('table') + '=' + tbl : '';
 		var dbgParam = _get('debug');
 		var uriStr = '' + getScriptAddr() + '?' + base64url_encode('noInterface') + '=1&' + base64url_encode('debug') + '=' + (dbgParam || '') + tblParam;
@@ -293,6 +312,9 @@ COMYLI.isReady = true;
 			var form = elements[i];
 			for (var j = 0; j < form.elements.length; j++) {
 				var input = form.elements[j];
+				if (input.classList && input.classList.contains('comyli-bulk-check')) {
+					continue;
+				}
 				if (!input._hasComyliListener) {
 					input._hasComyliListener = true;
 					input.addEventListener('change', ajaxSend);
@@ -340,6 +362,11 @@ COMYLI.isReady = true;
 			var diffX = e.clientX - startX;
 			var newWidth = initialWidth + diffX;
 			if (newWidth > 50) {
+				var colTitle = currentColumn.querySelector('.colnames');
+				if (colTitle) {
+					colTitle.style.minWidth = '0px';
+				}
+				currentColumn.style.minWidth = '0px';
 				currentColumn.style.width = newWidth + 'px';
 				currentColumn.style.maxWidth = newWidth + 'px';
 			}
@@ -431,16 +458,33 @@ COMYLI.isReady = true;
 			var jar = CodeJar(editorDiv, highlight);
 			jar.updateCode(textarea.value);
 
+			var saveTimer = null;
+			var flushChange = function () {
+				if (saveTimer) {
+					clearTimeout(saveTimer);
+					saveTimer = null;
+				}
+				var code = jar.toString();
+				if (textarea.value !== code || textarea.dataset.comyliDirty === '1') {
+					textarea.value = code;
+					delete textarea.dataset.comyliDirty;
+					textarea.dispatchEvent(new CustomEvent('change', { bubbles: true, detail: { userAction: true } }));
+				}
+			};
+
 			jar.onUpdate(function (code) {
 				if (textarea.value !== code) {
 					textarea.value = code;
-					textarea.dispatchEvent(new CustomEvent('change', { bubbles: true, detail: { userAction: true } }));
+					textarea.dataset.comyliDirty = '1';
+					if (saveTimer) clearTimeout(saveTimer);
+					saveTimer = setTimeout(flushChange, 600);
 				}
 			});
 
 			editorDiv.addEventListener('focus', function () {
 				textarea.dispatchEvent(new Event('focus', { bubbles: true }));
 			});
+			editorDiv.addEventListener('blur', flushChange);
 			editorDiv.addEventListener('input', function () {
 				textarea.dispatchEvent(new Event('input', { bubbles: true }));
 			});
@@ -491,6 +535,7 @@ COMYLI.isReady = true;
 
 			$(select).select2({
 				data: items,
+				tags: !datalistEl,
 				allowClear: true
 			});
 
@@ -723,6 +768,7 @@ COMYLI.isReady = true;
 
 			var form = btn.closest('.formEdit');
 			if (!form) return;
+			form.dataset.comyliDeleting = '1';
 
 			var firstInput = form.querySelector('input:not([type="hidden"]):not([type="submit"]), select, textarea');
 			var rowName = firstInput ? firstInput.value : 'Eintrag';
@@ -751,12 +797,13 @@ COMYLI.isReady = true;
 						form.remove();
 					} else if (this.readyState === 4) {
 						form.style.display = '';
+						delete form.dataset.comyliDeleting;
 						delete btn.dataset.deleting;
 						toast('Fehler beim L&ouml;schen: ' + escapeHtml(parseJsonTextResponse(this.responseText)));
 					}
 				};
 				var env = getComyliEnv(form);
-				var tbl = _get('table');
+				var tbl = getActiveTableParam(form);
 				var tblParam = (tbl !== undefined && tbl !== 'undefined') ? '&' + base64url_encode('table') + '=' + tbl : '';
 				var uri = '' + getScriptAddr() + '?' + base64url_encode('noInterface') + '=1' + tblParam;
 				if (env && env.restUrl) {
@@ -786,6 +833,7 @@ COMYLI.isReady = true;
 					clearInterval(cdInterval);
 					toastObj.close();
 					form.style.display = '';
+					delete form.dataset.comyliDeleting;
 					delete btn.dataset.deleting;
 				});
 			}
@@ -818,7 +866,7 @@ COMYLI.isReady = true;
 				if (envAdd && envAdd.restUrl) {
 					e.preventDefault();
 					var tableEl = form.closest('.table.select.comyli');
-					var tbl = _get('table');
+					var tbl = getActiveTableParam(form);
 					var urlObj = new URL(envAdd.restUrl + 'save', window.location.origin);
 					if (envAdd.postId) urlObj.searchParams.set('comyli_id', envAdd.postId);
 					if (envAdd.ctx) urlObj.searchParams.set('comyli_ctx', envAdd.ctx);
@@ -1236,6 +1284,38 @@ COMYLI.isReady = true;
 		}
 	};
 
+	function initRowElements(scope) {
+		if (!scope) return;
+		scope.querySelectorAll('.mkText').forEach(function (el) {
+			if (el._comyliRowInit) return;
+			el._comyliRowInit = true;
+			el.addEventListener('focusout', function () {
+				this.value = this.value.trim();
+			});
+		});
+		scope.querySelectorAll('.mkBlob').forEach(function (el) {
+			if (el._comyliRowInit) return;
+			el._comyliRowInit = true;
+			el.addEventListener('change', function () {
+				extractFileName(this);
+			});
+		});
+		scope.querySelectorAll('.textarea').forEach(function (el) {
+			var child = el.children[0];
+			if (child && !child._comyliRowInit) {
+				child._comyliRowInit = true;
+				child.addEventListener('focus', function () { this.classList.add('open'); });
+				child.addEventListener('focusout', function () { this.classList.remove('open'); });
+			}
+		});
+		scope.querySelectorAll('.timestamp').forEach(function (el) {
+			el.size = '19';
+		});
+		scope.querySelectorAll('form.formEdit, form.formAdd').forEach(function (f) {
+			f.noValidate = true;
+		});
+	}
+
 	COMYLI.initTable = function (root) {
 		COMYLI.bindDelegatedEvents();
 
@@ -1254,31 +1334,7 @@ COMYLI.isReady = true;
 			tbl.dataset.comyliInit = '1';
 
 			colsInit(tbl);
-
-			tbl.querySelectorAll('.mkText').forEach(function (el) {
-				el.addEventListener('focusout', function () {
-					this.value = this.value.trim();
-				});
-			});
-			tbl.querySelectorAll('.mkBlob').forEach(function (el) {
-				el.addEventListener('change', function () {
-					extractFileName(this);
-				});
-			});
-			tbl.querySelectorAll('.textarea').forEach(function (el) {
-				var child = el.children[0];
-				if (child) {
-					child.addEventListener('focus', function () { this.classList.add('open'); });
-					child.addEventListener('focusout', function () { this.classList.remove('open'); });
-				}
-			});
-			tbl.querySelectorAll('.timestamp').forEach(function (el) {
-				el.size = '19';
-			});
-
-			tbl.querySelectorAll('form.formEdit, form.formAdd').forEach(function (f) {
-				f.noValidate = true;
-			});
+			initRowElements(tbl);
 
 			addAjaxTo(tbl.getElementsByClassName('formEdit'));
 			COMYLI.initSelect2(tbl);
@@ -1605,7 +1661,7 @@ COMYLI.isReady = true;
 			urlObj = new URL(uri);
 			urlObj.searchParams.set('action', endpoint);
 		}
-		var tbl = _get('table');
+		var tbl = getActiveTableParam(container);
 		if (tbl) urlObj.searchParams.set(base64url_encode('table'), tbl);
 		return urlObj;
 	}
@@ -1729,7 +1785,7 @@ COMYLI.isReady = true;
 				});
 
 				if (existingRow) {
-					if (existingRow.isSaving || existingRow.needsSave) return;
+					if (existingRow.isSaving || existingRow.needsSave || existingRow.dataset.comyliDeleting === '1') return;
 
 					var identExisting = getRowIdentity(existingRow);
 					var serverTs = String(upsertRow.ts || '').replace(/\.\d+$/, '');
@@ -1778,6 +1834,7 @@ COMYLI.isReady = true;
 			});
 
 			if (didMutate) {
+				initRowElements(container);
 				COMYLI.initSelect2(container);
 				COMYLI.initCodeEditors(container);
 				addAjaxTo(container.getElementsByClassName('formEdit'));

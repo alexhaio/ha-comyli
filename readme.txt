@@ -4,7 +4,7 @@ Tags: mysql, admin, table, crud, gutenberg
 Requires at least: 6.6
 Requires PHP: 8.0
 Tested up to: 7.1
-Stable tag: 3.6.9
+Stable tag: 3.7.0
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -89,6 +89,13 @@ Note: Placeholders are automatically escaped and quoted as SQL literals where ap
 4. Add tables or queries via Gutenberg blocks, shortcode `[comyli_table query="MyQuery" layout="clean"]`, or in PHP via `echo comyli_render(['query' => 'MyQuery']);`.
 
 == Changelog ==
+
+= 3.7.0 =
+* Security: Excluded `comyli` CPT from site search and RSS feeds/excerpts, and stripped `dbpass` from `wp_posts.post_content` so credentials only reside in `_comyli_dbpass` post meta.
+* Security: Restricted unconfigured core table defaults (`Permissions` -> `manage_options`), block editor `SHOW TABLES` enumeration, `custom_js`/`onInput` attributes (`unfiltered_html`), REST publish transitions (`publish_posts`), HMAC `comyli_ctx` verification on CSV/REST, `limit_cols` across all tables and headless REST `GET`, `$config['where']` enforcement across all headless CRUD methods, single-pass literal/comment-aware SQL parameter binding, `insert` action checks, and safe `mkBlob()` URL scheme filtering.
+* Fixed: Eliminated `wp_unslash()` double-stripping in `PostType`, `QueryManager`, and `RestApi` (`wp_slash()` before `update_post_meta()` & REST `prepareGlobals()`), empty `comyli_limit` defaulting to `1`, and wrapped `mysqli` queries/connections in PHP 8.4 `\mysqli_sql_exception` guards across all modules.
+* Fixed: Gutenberg `ha-comyli/chart` `ServerSideRender` preview (`wp-server-side-render` + live Canvas init), `ui.default_order` without global `$_GET` mutation, clamped pagination offset before query execution, `datetime-local` `step='1'`, `NOT NULL` empty numeric defaults, `qry` alias permission lookup, composite PKs on REST `PUT`/`DELETE`, `QueryScheduler` comment-safe param check + unique filenames + archive cleanup on deletion, and full trash/auto-draft cleanup in `uninstall.php`.
+* Improved: Frontend JS & CSS polish (`sql-admin/functions.js`, `sql-admin/style.css`, `css/style.css`, `css/blocks.css`): excluded `.comyli-bulk-check` from triggering auto-save, fixed `TINYINT(1)` PK handling in `ajaxLoad()`, debounced CodeJar `.sql-editor` saves, namespaced `<datalist>` IDs per table instance, fixed undo-delete Live-Sync race, enabled column shrinking on resize, and improved toolbar/toast/grid responsive CSS.
 
 = 3.6.9 =
 * Improved: Comprehensive Live-Sync hardening and promotion from Alpha to Final status (`sql-admin/index.php`, `sql-admin/functions.js`).

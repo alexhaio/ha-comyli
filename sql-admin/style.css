@@ -67,14 +67,15 @@
 .comyli .tr:nth-child(even) { background-color: #f8fafc; }
 .comyli .tr:hover { background-color: #f1f5f9; }
 
-/* Inputs within td take full width but look transparent until focused */
+/* Inputs within td take full width cleanly inside cell padding */
 .comyli .table > .tr > .td > input:not([type="checkbox"]):not([type="submit"]):not(.filter),
 .comyli .table > .tr > .td > select:not(.filter) {
+    box-sizing: border-box;
     width: 100%;
     min-width: 60px;
     border: 1px solid transparent;
-    padding: 6px;
-    margin: -6px; /* Offset padding to fill cell */
+    padding: 5px 6px;
+    margin: 0;
 }
 /* Textarea specific styling */
 .comyli .table > .tr > .td.textarea {
@@ -217,20 +218,23 @@
 /* Pagination Menu */
 .comyli .tr.menu { background: #f8fafc; }
 .comyli .seitenListe {
-    height: 48px;
+    height: auto;
+    min-height: 48px;
 }
 .comyli .seitenListe > div { 
     position: absolute; 
     top: 0; 
     left: 0; 
-    height: 100%; 
+    min-height: 100%; 
     width: max-content;
     min-width: 100%;
-    padding: 0 12px;
-    background: transparent;
+    max-width: max(100%, calc(100vw - 48px));
+    padding: 6px 12px;
+    background: #f8fafc;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: 10px 12px;
     font-weight: 500;
     box-sizing: border-box;
     z-index: 5;
@@ -272,8 +276,8 @@
 .toast {
     visibility: hidden;
     opacity: 0;
-    min-width: 250px;
-    margin-left: -125px;
+    min-width: 220px;
+    max-width: calc(100vw - 32px);
     background-color: #334155;
     color: #fff;
     text-align: center;
@@ -285,12 +289,13 @@
     bottom: 30px;
     box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);
     transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    transform: translateY(20px);
+    transform: translate(-50%, 20px);
+    box-sizing: border-box;
 }
 .toast.open {
     visibility: visible;
     opacity: 1;
-    transform: translateY(0);
+    transform: translate(-50%, 0);
 }
 
 /* Print Media */

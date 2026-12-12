@@ -66,27 +66,12 @@ class ConfigResolver {
                 $config['gui']['insert_bottom'] = !empty($ui['insert_bottom']) ? 1 : 0;
             }
 
-            // Default sorting order if not specified in request
+            // Default sorting order if not specified in request (passed via config instead of mutating $_GET)
             if (!empty($ui['default_order'])) {
                 $orderCol = sanitize_text_field($ui['default_order']);
                 $orderDir = !empty($ui['default_dir']) ? strtoupper(sanitize_text_field($ui['default_dir'])) : 'ASC';
-
-                $orderParam = self::base64urlEncode('order');
-                $dParam = self::base64urlEncode('d');
-                $qryParam = self::base64urlEncode('qry');
-
-                $isOrderSet = isset($_GET['order']) || isset($_GET['b3JkZXI']) || isset($_GET[$orderParam]);
-                $isQrySet = isset($_GET['qry']) || isset($_GET['cXJ5']) || isset($_GET[$qryParam]);
-
-                if (!$isOrderSet && !$isQrySet) {
-                    $_GET['order'] = $orderCol;
-                    $_GET['b3JkZXI'] = $orderCol;
-                    $_GET[$orderParam] = $orderCol;
-
-                    $_GET['d'] = $orderDir;
-                    $_GET['ZA'] = $orderDir;
-                    $_GET[$dParam] = $orderDir;
-                }
+                $config['default_order'] = $orderCol;
+                $config['default_dir'] = in_array($orderDir, ['ASC', 'DESC'], true) ? $orderDir : 'ASC';
             }
         }
 
@@ -148,7 +133,17 @@ class ConfigResolver {
                     $paramAttrs[] = "required";
                 }
                 if (!empty($colSettings['attr']) && is_string($colSettings['attr'])) {
-                    $cleanAttr = self::sanitizeHtmlParam($colSettings['attr']);
+                    $comyliId = (int)($config['comyli_id'] ?? 0);
+                    $allowUnfiltered = false;
+                    if (!function_exists('user_can')) {
+                        $allowUnfiltered = true;
+                    } elseif ($comyliId > 0) {
+                        $postAuthorId = (int)get_post_field('post_author', $comyliId);
+                        $allowUnfiltered = $postAuthorId > 0 && (user_can($postAuthorId, 'unfiltered_html') || user_can($postAuthorId, 'manage_options'));
+                    } elseif (current_user_can('unfiltered_html') || current_user_can('manage_options')) {
+                        $allowUnfiltered = true;
+                    }
+                    $cleanAttr = self::sanitizeHtmlParam($colSettings['attr'], $allowUnfiltered);
                     if (!empty($cleanAttr)) {
                         $paramAttrs[] = $cleanAttr;
                     }
@@ -161,8 +156,11 @@ class ConfigResolver {
             }
         }
 
+        $isLightweightAction = (isset($_GET['action']) && $_GET['action'] === 'heartbeat')
+            || (isset($_SERVER['REQUEST_URI']) && str_contains((string)$_SERVER['REQUEST_URI'], '/comyli/v1/heartbeat'));
+
         // 6. Foreign Keys
-        if (!empty($advancedConfig['foreign_keys']) && is_array($advancedConfig['foreign_keys'])) {
+        if (!$isLightweightAction && !empty($advancedConfig['foreign_keys']) && is_array($advancedConfig['foreign_keys'])) {
             foreach ($advancedConfig['foreign_keys'] as $colName => $fkDef) {
                 if (!is_array($fkDef)) {
                     continue;
@@ -174,7 +172,7 @@ class ConfigResolver {
                 $source = $fkDef['source'] ?? 'sql';
 
                 if ($source === 'sql') {
-                    $query = (string)($fkDef['query'] ?? '');
+                    $query = self::resolveTokens((string)($fkDef['query'] ?? ''), $context, null);
                     if (!empty($query)) {
                         // If select/select2/suggestion mode or complex query requiring immediate resolution
                         if (
@@ -184,19 +182,23 @@ class ConfigResolver {
                             || str_contains(strtoupper($query), ' GROUP BY ')
                         ) {
                             if ($mysqli instanceof \mysqli) {
-                                $res = $mysqli->query($query);
                                 $items = [];
-                                if ($res) {
-                                    while ($r = $res->fetch_row()) {
-                                        if (isset($r[0])) {
-                                            $val = (string)$r[0];
-                                            $label = (isset($r[1]) && $r[1] !== null) ? (string)$r[1] : $val;
-                                            $items[] = [
-                                                'value' => $val,
-                                                'label' => $label,
-                                            ];
+                                try {
+                                    $res = $mysqli->query($query);
+                                    if ($res) {
+                                        while ($r = $res->fetch_row()) {
+                                            if (isset($r[0])) {
+                                                $val = (string)$r[0];
+                                                $label = (isset($r[1]) && $r[1] !== null) ? (string)$r[1] : $val;
+                                                $items[] = [
+                                                    'value' => $val,
+                                                    'label' => $label,
+                                                ];
+                                            }
                                         }
                                     }
+                                } catch (\mysqli_sql_exception $e) {
+                                    // Leave FK list empty if query fails
                                 }
                                 $config['foreignKey']['list'][$listKey] = $items;
                             } else {
@@ -291,13 +293,27 @@ class ConfigResolver {
                         $config['edit'] = (empty($config['_comyli_edit_locked']) && !empty($rule['edit'])) ? 1 : 0;
                     }
 
-                    // Visible columns (limit_cols)
-                    if (!empty($rule['visible_columns']) && is_array($rule['visible_columns'])) {
+                    // Visible columns (limit_cols) applied across all configured tables (even when empty [])
+                    if (array_key_exists('visible_columns', $rule) && is_array($rule['visible_columns'])) {
                         $colMap = [];
                         foreach ($rule['visible_columns'] as $col) {
                             $colMap[(string)$col] = true;
                         }
-                        $config['limit_cols'][$stdTbl] = $colMap;
+                        $tablesToLimit = [];
+                        if (!empty($config['tables']) && is_array($config['tables'])) {
+                            foreach ($config['tables'] as $tName) {
+                                $tName = trim((string)$tName);
+                                if ($tName !== '') {
+                                    $tablesToLimit[] = $tName;
+                                }
+                            }
+                        }
+                        if ($stdTbl !== '' && !in_array($stdTbl, $tablesToLimit, true)) {
+                            $tablesToLimit[] = $stdTbl;
+                        }
+                        foreach ($tablesToLimit as $tLimit) {
+                            $config['limit_cols'][$tLimit] = $colMap;
+                        }
                     }
 
                     // Readonly columns
@@ -319,8 +335,9 @@ class ConfigResolver {
             }
         }
 
-        // 9. Maintenance / Auto-generators
-        if (!empty($advancedConfig['maintenance']) && is_array($advancedConfig['maintenance']) && $mysqli instanceof \mysqli) {
+        // 9. Maintenance / Auto-generators (only on interactive renders, never on heartbeat/noInterface)
+        $isAjaxNoInterface = !empty($config['noInterface']) || !empty($_GET['Y3N2']) || !empty($_GET['aW1n']);
+        if (!$isLightweightAction && !$isAjaxNoInterface && !empty($advancedConfig['maintenance']) && is_array($advancedConfig['maintenance']) && $mysqli instanceof \mysqli) {
             $maint = $advancedConfig['maintenance'];
             if (!empty($maint['ensure_quarterly_dates']) && is_array($maint['ensure_quarterly_dates'])) {
                 $qDef = $maint['ensure_quarterly_dates'];
@@ -333,8 +350,14 @@ class ConfigResolver {
 
                     for ($y = 0; $y < $years; $y++) {
                         foreach ($months as $m) {
-                            $dateStr = sprintf('%04d-%02d-%02d', $currYear + $y, (int)$m, $day);
-                            @$mysqli->query("INSERT IGNORE INTO `{$maintTbl}` VALUES('{$dateStr}')");
+                            $mInt = max(1, min(12, (int)$m));
+                            $dateStr = sprintf('%04d-%02d-%02d', $currYear + $y, $mInt, $day);
+                            $escapedDate = $mysqli->real_escape_string($dateStr);
+                            try {
+                                @$mysqli->query("INSERT IGNORE INTO `{$maintTbl}` VALUES('{$escapedDate}')");
+                            } catch (\mysqli_sql_exception $e) {
+                                // Ignore strict mode / constraint failures
+                            }
                         }
                     }
                 }
@@ -457,33 +480,42 @@ class ConfigResolver {
             return chr(ord('A') + ((($currentYear - $baseYear) % 26) + 26) % 26);
         }, $str);
 
-        // Reference other evaluated columns: {column:Px}
-        $str = preg_replace_callback('/\{column:([a-zA-Z0-9_]+)\}/', function ($m) use ($context, $mysqli) {
+        $isSqlTemplate = (bool)preg_match('/^\{sql(?:_pad(\d+))?:(SELECT\s+.+)\}$/is', trim($str));
+
+        // Reference other evaluated columns: {column:Px} (SQL-escaped only inside {sql:...} queries)
+        $str = preg_replace_callback('/\{column:([a-zA-Z0-9_]+)\}/', function ($m) use ($context, $mysqli, $isSqlTemplate) {
             $col = $m[1];
-            $val = $context['columns'][$col] ?? '';
-            if ($mysqli instanceof \mysqli) {
-                return $mysqli->real_escape_string((string)$val);
+            $val = (string)($context['columns'][$col] ?? '');
+            if (!$isSqlTemplate) {
+                return $val;
             }
-            return addslashes((string)$val);
+            if ($mysqli instanceof \mysqli) {
+                return $mysqli->real_escape_string($val);
+            }
+            return addslashes($val);
         }, $str);
 
-        // SQL resolution: {sql:SELECT ...} or {sql_pad4:SELECT ...}
-        if (preg_match('/^\{sql(?:_pad(\d+))?:(SELECT\s+.+)\}$/is', trim($str), $sqlMatches)) {
+        // SQL resolution: {sql:SELECT ...} or {sql_pad4:SELECT ...} (supports combined prefixes)
+        $str = (string)preg_replace_callback('/\{sql(?:_pad(\d+))?:(SELECT\s+[^\}]+)\}/is', function ($sqlMatches) use ($mysqli) {
             $padLen = !empty($sqlMatches[1]) ? (int)$sqlMatches[1] : 0;
             $query = trim($sqlMatches[2]);
 
             if ($mysqli instanceof \mysqli) {
-                $res = $mysqli->query($query);
-                if ($res && ($row = $res->fetch_row())) {
-                    $scalar = $row[0] ?? '';
-                    if ($padLen > 0) {
-                        return str_pad((string)$scalar, $padLen, '0', STR_PAD_LEFT);
+                try {
+                    $res = $mysqli->query($query);
+                    if ($res && ($row = $res->fetch_row())) {
+                        $scalar = $row[0] ?? '';
+                        if ($padLen > 0) {
+                            return str_pad((string)$scalar, $padLen, '0', STR_PAD_LEFT);
+                        }
+                        return (string)$scalar;
                     }
-                    return $scalar;
+                } catch (\mysqli_sql_exception $e) {
+                    return $padLen > 0 ? str_pad('1', $padLen, '0', STR_PAD_LEFT) : '';
                 }
             }
             return $padLen > 0 ? str_pad('1', $padLen, '0', STR_PAD_LEFT) : '';
-        }
+        }, $str);
 
         return $str;
     }
@@ -491,8 +523,11 @@ class ConfigResolver {
     /**
      * Sanitizes custom HTML attributes allowed on inputs.
      */
-    private static function sanitizeHtmlParam(string $attr): string {
-        $allowed = ['onInput', 'min', 'max', 'step', 'pattern', 'placeholder', 'readonly', 'required', 'style'];
+    private static function sanitizeHtmlParam(string $attr, bool $allowEventAttrs = false): string {
+        $allowed = ['min', 'max', 'step', 'pattern', 'placeholder', 'readonly', 'required', 'style'];
+        if ($allowEventAttrs) {
+            $allowed[] = 'onInput';
+        }
         $clean = [];
 
         if (preg_match_all('/([a-zA-Z_-]+)\s*=\s*(["\'])(.*?)\2/s', $attr, $matches, PREG_SET_ORDER)) {

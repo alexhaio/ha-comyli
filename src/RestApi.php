@@ -105,38 +105,15 @@ class RestApi {
             $resolved = ConnectionManager::resolve_table_config($postId, true);
             if ($resolved) {
                 $postConfig = $resolved;
-            } else {
+            } elseif (!empty($ctxData)) {
                 $post = get_post($postId);
-                if ($post && ($post->post_status === 'publish' || ($post->post_status === 'draft' && current_user_can('edit_post', $post->ID)))) {
+                if ($post && !post_password_required($post) && ($post->post_status === 'publish' || ($post->post_status === 'draft' && current_user_can('edit_post', $post->ID)))) {
                     if ($post->post_type === 'comyli') {
                         return [];
                     }
                     $tableToResolve = '';
-                    if (function_exists('parse_blocks')) {
-                        $blocks = parse_blocks($post->post_content);
-                        foreach ($blocks as $block) {
-                            if (in_array($block['blockName'] ?? '', ['comyli/table', 'ha-comyli/query-table'], true) && !empty($block['attrs'])) {
-                                $postConfig = array_merge($postConfig, $block['attrs']);
-                                if (!empty($block['attrs']['table'])) {
-                                    $tableToResolve = (string)$block['attrs']['table'];
-                                }
-                            }
-                        }
-                    }
-                    if (has_shortcode($post->post_content, 'comyli') || has_shortcode($post->post_content, 'comyli_table')) {
-                        $pattern = get_shortcode_regex(['comyli', 'comyli_table']);
-                        if (preg_match_all('/' . $pattern . '/s', $post->post_content, $matches) && array_key_exists(3, $matches)) {
-                            $atts = shortcode_parse_atts($matches[3][0] ?? '');
-                            if (is_array($atts)) {
-                                $atts = Shortcode::normalizeShortcodeAtts($atts);
-                                $postConfig = array_merge($postConfig, $atts);
-                                if (!empty($atts['id'])) {
-                                    $tableToResolve = (string)$atts['id'];
-                                } elseif (!empty($atts['table'])) {
-                                    $tableToResolve = (string)$atts['table'];
-                                }
-                            }
-                        }
+                    if (!empty($ctxData['table']) || !empty($ctxData['tables'])) {
+                        $tableToResolve = trim(explode(',', (string)($ctxData['table'] ?: $ctxData['tables']))[0]);
                     }
                     if ($tableToResolve !== '') {
                         $resolvedTbl = ConnectionManager::resolve_table_config($tableToResolve, true);
@@ -145,7 +122,12 @@ class RestApi {
                             $postId = (int)($resolvedTbl['comyli_id'] ?? $postId);
                         }
                     }
+                } else {
+                    return [];
                 }
+            } else {
+                // Unsigned requests without comyli_ctx cannot target arbitrary posts/pages
+                return [];
             }
         } elseif (!empty($ctxData)) {
             if (!empty($ctxData['table']) || !empty($ctxData['tables'])) {
@@ -212,7 +194,7 @@ class RestApi {
         $config['tables'] = $tablesArr;
         $config['stdTbl'] = $tablesArr[0] ?? (string)($config['table'] ?? '');
 
-        $queryToCheck = (string)($config['query'] ?? ($config['qry'] ?? ''));
+        $queryToCheck = !empty($config['query']) ? (string)$config['query'] : (string)($config['qry'] ?? '');
         if ($queryToCheck !== '' && class_exists(Permissions::class) && !Permissions::can_view_query($queryToCheck, $postId ?: null)) {
             return [];
         }
@@ -264,8 +246,9 @@ class RestApi {
     }
 
     private function prepareGlobals(\WP_REST_Request $request): void {
-        $_GET = array_merge($_GET, $request->get_query_params());
-        $_POST = array_merge($_POST, $request->get_body_params());
+        // Re-slash REST params so downstream Security::unslash() does not double-unslash literal backslashes
+        $_GET = array_merge($_GET, wp_slash($request->get_query_params()));
+        $_POST = array_merge($_POST, wp_slash($request->get_body_params()));
     }
 
     public function handleHeartbeat(\WP_REST_Request $request) {
@@ -319,9 +302,7 @@ class RestApi {
             return new \WP_REST_Response($decoded, 200);
         }
 
-        $response = new \WP_REST_Response($output, 200);
-        $response->header('Content-Type', 'application/json; charset=utf-8');
-        return $response;
+        return new \WP_REST_Response(['error' => 'Ungültige Synchronisierungsantwort.', 'raw' => $output], 500);
     }
 
     public function handleSave(\WP_REST_Request $request) {
@@ -369,7 +350,7 @@ class RestApi {
         $body = is_array($jsonBody) ? $jsonBody : [];
 
         $comyliId = (int)($ctxData['comyli_id'] ?? 0);
-        $activeQry = trim((string)($body['active_qry'] ?? $request->get_param('active_qry') ?? ($ctxData['query'] ?? ($ctxData['qry'] ?? ''))));
+        $activeQry = trim((string)($body['active_qry'] ?? $request->get_param('active_qry') ?? (!empty($ctxData['query']) ? $ctxData['query'] : ($ctxData['qry'] ?? ''))));
         $activeTable = trim((string)($body['active_table'] ?? $request->get_param('active_table') ?? ($ctxData['table'] ?? ($ctxData['stdTbl'] ?? ''))));
 
         if ($activeQry !== '') {
@@ -515,7 +496,20 @@ class RestApi {
         require_once dirname(__DIR__) . '/sql-admin/index.php';
 
         $config = $this->pluginConfig->plugin;
-        $config['params'] = $request->get_params();
+        $rawParams = $request->get_params();
+        $reservedRouteParams = ['name', 'page', 'limit', 'rest_route', '_locale'];
+        foreach ($reservedRouteParams as $rp) {
+            unset($rawParams[$rp]);
+        }
+        $config['params'] = $rawParams;
+
+        $queryPost = QueryManager::find_query_post($name);
+        if ($queryPost) {
+            $linkedTblId = (int)get_post_meta($queryPost->ID, QueryManager::META_TABLE_ID, true);
+            if ($linkedTblId > 0) {
+                $config['comyli_id'] = $linkedTblId;
+            }
+        }
 
         try {
             $mysqli = ConnectionManager::get_connection_for_query($name);
@@ -537,12 +531,16 @@ class RestApi {
 
         // Total count (newline guards trailing SQL -- comments)
         $countSql = "SELECT COUNT(*) FROM ($sql\n) AS count_subq";
-        $countRes = $mysqli ? $mysqli->query($countSql) : null;
-        $totalRows = ($countRes && $r = $countRes->fetch_row()) ? (int)$r[0] : 0;
+        try {
+            $countRes = $mysqli ? $mysqli->query($countSql) : null;
+            $totalRows = ($countRes && $r = $countRes->fetch_row()) ? (int)$r[0] : 0;
 
-        // Data query
-        $dataSql = "SELECT * FROM ($sql\n) AS data_subq LIMIT $limit OFFSET $offset";
-        $dataRes = $mysqli ? $mysqli->query($dataSql) : null;
+            // Data query
+            $dataSql = "SELECT * FROM ($sql\n) AS data_subq LIMIT $limit OFFSET $offset";
+            $dataRes = $mysqli ? $mysqli->query($dataSql) : null;
+        } catch (\mysqli_sql_exception $e) {
+            return new \WP_REST_Response(['error' => 'SQL-Fehler: ' . $e->getMessage()], 500);
+        }
 
         if (!$dataRes) {
             $err = $mysqli ? $mysqli->error : 'Datenbankfehler';
@@ -564,6 +562,11 @@ class RestApi {
 
         $data = [];
         while ($row = $dataRes->fetch_assoc()) {
+            foreach ($row as $rk => $rv) {
+                if (is_string($rv) && function_exists('mb_check_encoding') && !mb_check_encoding($rv, 'UTF-8')) {
+                    $row[$rk] = '[BINARY]';
+                }
+            }
             $data[] = $row;
         }
 
@@ -655,12 +658,14 @@ class RestApi {
         $columns = [];
         $validCols = [];
         $visibleCols = [];
+        $pkCols = [];
         $pkCol = 'id';
         while ($col = $colRes->fetch_assoc()) {
             $fieldName = (string)$col['Field'];
             $validCols[$fieldName] = true;
             $isPri = (($col['Key'] ?? '') === 'PRI');
             if ($isPri) {
+                $pkCols[] = $fieldName;
                 $pkCol = $fieldName;
             }
 
@@ -683,6 +688,27 @@ class RestApi {
             ];
         }
 
+        $hasLimitCols = is_array($config['limit_cols'][$table] ?? null);
+        if ($hasLimitCols && empty($visibleCols)) {
+            return new \WP_REST_Response(['error' => 'Keine sichtbaren Spalten für diese Tabelle freigegeben.'], 403);
+        }
+
+        // Build forced row-scoping WHERE constraints ($config['where'])
+        $forcedClauses = [];
+        $forcedParams = [];
+        $forcedValuesMap = is_array($config['where'] ?? null) ? $config['where'] : [];
+        foreach ($forcedValuesMap as $wCol => $wVal) {
+            if (!is_string($wCol) || !isset($validCols[$wCol]) || !preg_match('/^[a-zA-Z0-9_]+$/', $wCol)) {
+                continue;
+            }
+            if ($wVal === null) {
+                $forcedClauses[] = "`$wCol` IS NULL";
+            } else {
+                $forcedClauses[] = "`$wCol` = ?";
+                $forcedParams[] = (string)$wVal;
+            }
+        }
+
         if ($method === 'GET') {
             $page = max(1, (int)$request->get_param('page') ?: 1);
             $limit = max(1, min(500, (int)$request->get_param('limit') ?: 25));
@@ -693,8 +719,8 @@ class RestApi {
                 : '*';
 
             $reservedKeys = ['page', 'limit', 'id', 'name', 'rest_route', '_wpnonce', '_locale', 'order', 'dir', 'comyli_ctx', 'comyli_id'];
-            $whereClauses = [];
-            $whereParams = [];
+            $whereClauses = $forcedClauses;
+            $whereParams = $forcedParams;
             foreach ($request->get_query_params() as $qKey => $qVal) {
                 if (!is_string($qKey) || in_array($qKey, $reservedKeys, true)) {
                     continue;
@@ -737,11 +763,24 @@ class RestApi {
 
         $readonlyCols = is_array($config['readonly'] ?? null) ? $config['readonly'] : [];
         $forcedValues = is_array($config['valueH'] ?? null) ? $config['valueH'] : [];
+        $insertValuesP = is_array($config['valueP'] ?? null) ? $config['valueP'] : [];
+        $defaultValues = is_array($config['value'] ?? null) ? $config['value'] : [];
         $postOverrides = is_array($config['postOverride'] ?? null) ? $config['postOverride'] : [];
         $postOverrideRaw = is_array($config['postOverrideRaw'] ?? null) ? $config['postOverrideRaw'] : [];
         $currentUserLogin = (function_exists('wp_get_current_user') && wp_get_current_user()->exists())
             ? wp_get_current_user()->user_login
             : 'System';
+
+        $normalizeRestVal = static function ($v) {
+            if ($v === null) {
+                return null;
+            }
+            if (is_array($v) || is_object($v)) {
+                $enc = wp_json_encode($v, JSON_UNESCAPED_UNICODE);
+                return $enc !== false ? $enc : '[]';
+            }
+            return $v;
+        };
 
         if ($method === 'POST') {
             $data = $request->get_json_params() ?: $request->get_body_params();
@@ -755,21 +794,34 @@ class RestApi {
                 if (!isset($validCols[$k]) || !isset($visibleCols[$k])) {
                     continue;
                 }
-                if (!empty($readonlyCols[$k]) || isset($forcedValues[$k]) || in_array($k, ['lastChanged', 'lstChanged', 'letzte_aenderung', 'lastChangedUser'], true)) {
+                if (!empty($readonlyCols[$k]) || isset($forcedValues[$k]) || array_key_exists($k, $forcedValuesMap) || in_array($k, ['lastChanged', 'lstChanged', 'letzte_aenderung', 'lastChangedUser'], true)) {
                     continue;
                 }
-                $writeData[$k] = $v;
+                $writeData[$k] = $normalizeRestVal($v);
             }
 
-            // Apply forced hidden values (valueH)
+            // Apply insert-only defaults (valueP, e.g. createdUser) when not submitted
+            foreach ($insertValuesP as $pk => $pv) {
+                if (isset($validCols[$pk]) && (!array_key_exists($pk, $writeData) || $writeData[$pk] === '')) {
+                    $writeData[$pk] = $pv;
+                }
+            }
+
+            // Apply forced hidden values (valueH & config['where'])
             foreach ($forcedValues as $fk => $fv) {
                 if (isset($validCols[$fk])) {
                     $writeData[$fk] = $fv;
                 }
             }
+            foreach ($forcedValuesMap as $wk => $wv) {
+                if (isset($validCols[$wk])) {
+                    $writeData[$wk] = ($wv === null) ? null : (string)$wv;
+                }
+            }
 
-            // Apply dynamic post_override on insert
-            $evalContext = ['stdTbl' => $table, 'columns' => $writeData];
+            // Apply dynamic post_override on insert (seeded with value & valueP)
+            $evalCols = array_merge($defaultValues, $insertValuesP, $writeData);
+            $evalContext = ['stdTbl' => $table, 'columns' => $evalCols];
             foreach ($postOverrideRaw as $ok => $rawTpl) {
                 if (isset($validCols[$ok])) {
                     $writeData[$ok] = ConfigResolver::resolveTokens($rawTpl, $evalContext, $mysqli);
@@ -828,14 +880,22 @@ class RestApi {
             if (!is_array($data)) {
                 $data = [];
             }
-            $id = $request->get_param('id') ?? ($data[$pkCol] ?? ($data['id'] ?? null));
-
-            if ($id === null || $id === '') {
-                return new \WP_REST_Response(['error' => "Primärschlüssel '$pkCol' erforderlich."], 400);
+            $targetPkCols = !empty($pkCols) ? $pkCols : [$pkCol];
+            $pkWhereClauses = [];
+            $pkWhereParams = [];
+            foreach ($targetPkCols as $pCol) {
+                $pVal = $data[$pCol] ?? ($pCol === $pkCol ? ($request->get_param('id') ?? ($data['id'] ?? null)) : $request->get_param($pCol));
+                if ($pVal === null || $pVal === '') {
+                    return new \WP_REST_Response(['error' => "Primärschlüssel '$pCol' erforderlich."], 400);
+                }
+                $pkWhereClauses[] = "`$pCol` = ?";
+                $pkWhereParams[] = (string)$pVal;
             }
 
             if (empty($config['primaryEdit'])) {
-                unset($data[$pkCol]);
+                foreach ($targetPkCols as $pCol) {
+                    unset($data[$pCol]);
+                }
             }
 
             $writeData = [];
@@ -843,13 +903,13 @@ class RestApi {
                 if (!isset($validCols[$k]) || !isset($visibleCols[$k])) {
                     continue;
                 }
-                if (!empty($readonlyCols[$k]) || isset($forcedValues[$k]) || in_array($k, ['lastChanged', 'lstChanged', 'letzte_aenderung', 'lastChangedUser'], true)) {
+                if (!empty($readonlyCols[$k]) || isset($forcedValues[$k]) || array_key_exists($k, $forcedValuesMap) || in_array($k, ['lastChanged', 'lstChanged', 'letzte_aenderung', 'lastChangedUser'], true)) {
                     continue;
                 }
-                $writeData[$k] = $v;
+                $writeData[$k] = $normalizeRestVal($v);
             }
             foreach ($forcedValues as $fk => $fv) {
-                if (isset($validCols[$fk]) && $fk !== $pkCol) {
+                if (isset($validCols[$fk]) && !in_array($fk, $targetPkCols, true)) {
                     $writeData[$fk] = $fv;
                 }
             }
@@ -879,8 +939,14 @@ class RestApi {
                 return new \WP_REST_Response(['error' => 'Keine zu aktualisierenden Spalten übergeben.'], 400);
             }
 
-            $params[] = $id;
-            $sql = "UPDATE `$table` SET " . implode(', ', $sets) . " WHERE `$pkCol` = ?";
+            $whereClauses = array_merge($pkWhereClauses, $forcedClauses);
+            foreach ($pkWhereParams as $pkP) {
+                $params[] = $pkP;
+            }
+            foreach ($forcedParams as $fp) {
+                $params[] = $fp;
+            }
+            $sql = "UPDATE `$table` SET " . implode(', ', $sets) . " WHERE " . implode(' AND ', $whereClauses);
             $updated = $db->executePrepared($sql, $params);
             if ($updated === false) {
                 return new \WP_REST_Response(['error' => $db->getError()], 500);
@@ -894,14 +960,23 @@ class RestApi {
 
         if ($method === 'DELETE') {
             $jsonParams = $request->get_json_params();
-            $id = $request->get_param('id') ?? (is_array($jsonParams) ? ($jsonParams[$pkCol] ?? ($jsonParams['id'] ?? null)) : null);
-
-            if ($id === null || $id === '') {
-                return new \WP_REST_Response(['error' => "Primärschlüssel '$pkCol' erforderlich."], 400);
+            $jsonArr = is_array($jsonParams) ? $jsonParams : [];
+            $targetPkCols = !empty($pkCols) ? $pkCols : [$pkCol];
+            $pkWhereClauses = [];
+            $pkWhereParams = [];
+            foreach ($targetPkCols as $pCol) {
+                $pVal = $request->get_param($pCol) ?? ($jsonArr[$pCol] ?? ($pCol === $pkCol ? ($request->get_param('id') ?? ($jsonArr['id'] ?? null)) : null));
+                if ($pVal === null || $pVal === '') {
+                    return new \WP_REST_Response(['error' => "Primärschlüssel '$pCol' erforderlich."], 400);
+                }
+                $pkWhereClauses[] = "`$pCol` = ?";
+                $pkWhereParams[] = (string)$pVal;
             }
 
-            $sql = "DELETE FROM `$table` WHERE `$pkCol` = ?";
-            $deleted = $db->executePrepared($sql, [$id]);
+            $whereClauses = array_merge($pkWhereClauses, $forcedClauses);
+            $delParams = array_merge($pkWhereParams, $forcedParams);
+            $sql = "DELETE FROM `$table` WHERE " . implode(' AND ', $whereClauses);
+            $deleted = $db->executePrepared($sql, $delParams);
             if ($deleted === false) {
                 return new \WP_REST_Response(['error' => $db->getError()], 500);
             }
@@ -1005,7 +1080,7 @@ class RestApi {
 
         $items = [];
         foreach ($posts as $post) {
-            if (!($post instanceof \WP_Post)) {
+            if (!($post instanceof \WP_Post) || !current_user_can('edit_post', $post->ID)) {
                 continue;
             }
             $data = $this->loadTableConfigData($post);
@@ -1084,12 +1159,21 @@ class RestApi {
             ? max(1, absint($request->get_param('limit')))
             : max(1, (int)($existing['limit'] ?? 100));
 
+        $stripWrapper = static function (string $input, string $tag): string {
+            $pattern = '/<\/?\s*' . $tag . '\b[^>]*>/i';
+            do {
+                $prev = $input;
+                $input = (string)preg_replace($pattern, '', $input);
+            } while ($input !== $prev);
+            return trim($input);
+        };
+
         $customCss = $request->has_param('custom_css')
-            ? trim((string)preg_replace('/^<\s*style[^>]*>|<\s*\/\s*style\s*>$/i', '', (string)$request->get_param('custom_css')))
+            ? $stripWrapper((string)$request->get_param('custom_css'), 'style')
             : (string)($existing['custom_css'] ?? '');
 
-        $customJs = $request->has_param('custom_js')
-            ? trim((string)preg_replace('/^<\s*script[^>]*>|<\s*\/\s*script\s*>$/i', '', (string)$request->get_param('custom_js')))
+        $customJs = ($request->has_param('custom_js') && current_user_can('unfiltered_html'))
+            ? $stripWrapper((string)$request->get_param('custom_js'), 'script')
             : (string)($existing['custom_js'] ?? '');
 
         $advancedConfig = (string)($existing['advanced_config'] ?? '');
@@ -1139,9 +1223,11 @@ class RestApi {
             'advanced_config' => $advancedConfig,
         ];
 
+        $postContentData = $data;
+        $postContentData['dbpass'] = '';
         $postUpdate = [
             'ID'           => $id,
-            'post_content' => wp_slash(serialize($data)),
+            'post_content' => wp_slash(serialize($postContentData)),
         ];
 
         if ($request->has_param('title')) {
@@ -1153,6 +1239,9 @@ class RestApi {
             if (!in_array($newStatus, $allowedStatuses, true)) {
                 return new \WP_REST_Response(['error' => 'Ungültiger Post-Status.'], 400);
             }
+            if (in_array($newStatus, ['publish', 'future', 'private'], true) && $newStatus !== $post->post_status && !current_user_can('publish_posts')) {
+                return new \WP_REST_Response(['error' => 'Keine Berechtigung zum Veröffentlichen.'], 403);
+            }
             $postUpdate['post_status'] = $newStatus;
         }
 
@@ -1162,7 +1251,7 @@ class RestApi {
         }
 
         foreach ($data as $key => $val) {
-            update_post_meta($id, '_comyli_' . $key, $val);
+            update_post_meta($id, '_comyli_' . $key, wp_slash($val));
         }
 
         $updatedPost = get_post($id);
@@ -1201,7 +1290,12 @@ class RestApi {
                 $schema[$tableName] = ['error' => 'Ungültiger Tabellenname.'];
                 continue;
             }
-            $res = $mysqli->query("SHOW COLUMNS FROM `$tableName`");
+            try {
+                $res = $mysqli->query("SHOW COLUMNS FROM `$tableName`");
+            } catch (\mysqli_sql_exception $e) {
+                $schema[$tableName] = ['error' => $e->getMessage()];
+                continue;
+            }
             if (!$res) {
                 $schema[$tableName] = ['error' => $mysqli->error ?: 'Tabellenschema konnte nicht geladen werden.'];
                 continue;

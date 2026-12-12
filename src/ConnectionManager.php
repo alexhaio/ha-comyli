@@ -162,11 +162,20 @@ class ConnectionManager {
                 if (isset(self::$connectionCache[$connKey])) {
                     return self::$connectionCache[$connKey];
                 }
-                $mysqli = @new \mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
+                try {
+                    $mysqli = @new \mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
+                } catch (\mysqli_sql_exception $e) {
+                    throw new \Exception('Lokale WordPress-Datenbankverbindung fehlgeschlagen: ' . esc_html($e->getMessage()));
+                }
                 if ($mysqli->connect_error) {
                     throw new \Exception('Lokale WordPress-Datenbankverbindung fehlgeschlagen: ' . esc_html($mysqli->connect_error));
                 }
-                @$mysqli->query("SET character_set_results = 'utf8mb4', character_set_client = 'utf8mb4', character_set_connection = 'utf8mb4', character_set_database = 'utf8mb4', character_set_server = 'utf8mb4'");
+                @$mysqli->set_charset('utf8mb4');
+                try {
+                    @$mysqli->query("SET character_set_results = 'utf8mb4', character_set_client = 'utf8mb4', character_set_connection = 'utf8mb4'");
+                } catch (\mysqli_sql_exception $e) {
+                    // Ignore restricted SET variables
+                }
                 self::$connectionCache[$connKey] = $mysqli;
                 return $mysqli;
             }
@@ -180,24 +189,50 @@ class ConnectionManager {
         $db       = (string)($config['db'] ?? '');
 
         $port = 3306;
-        $host = $dbserver;
-        if (str_contains($dbserver, ':')) {
-            $parts = explode(':', $dbserver, 2);
-            $host = $parts[0];
-            $port = (int)($parts[1] ?? 3306);
+        $socket = null;
+        $host = trim($dbserver);
+        if (str_starts_with($host, '[')) {
+            if (preg_match('/^\[([^\]]+)\](?::(\d+))?$/', $host, $m)) {
+                $host = $m[1];
+                if (!empty($m[2])) {
+                    $port = (int)$m[2];
+                }
+            }
+        } elseif (str_contains($host, ':/') || str_starts_with($host, '/')) {
+            if (str_starts_with($host, '/')) {
+                $socket = $host;
+                $host = 'localhost';
+            } else {
+                [$host, $socket] = explode(':', $host, 2);
+            }
+        } elseif (substr_count($host, ':') === 1) {
+            [$hostPart, $portPart] = explode(':', $host, 2);
+            if (ctype_digit($portPart)) {
+                $host = $hostPart;
+                $port = (int)$portPart;
+            }
         }
 
-        $connKey = hash('sha256', "$host|$port|$dbuser|$db|$dbpass");
+        $connKey = hash('sha256', "$host|$port|" . ($socket ?? '') . "|$dbuser|$db|$dbpass");
         if (isset(self::$connectionCache[$connKey])) {
             return self::$connectionCache[$connKey];
         }
 
-        $mysqli = @new \mysqli($host, $dbuser, $dbpass, $db, $port);
+        try {
+            $mysqli = @new \mysqli($host, $dbuser, $dbpass, $db, $port, $socket);
+        } catch (\mysqli_sql_exception $e) {
+            throw new \Exception('Verbindung zur externen Datenbank (' . esc_html($host) . ') fehlgeschlagen: ' . esc_html($e->getMessage()));
+        }
         if ($mysqli->connect_error) {
             throw new \Exception('Verbindung zur externen Datenbank (' . esc_html($host) . ') fehlgeschlagen: ' . esc_html($mysqli->connect_error));
         }
 
-        @$mysqli->query("SET character_set_results = 'utf8mb4', character_set_client = 'utf8mb4', character_set_connection = 'utf8mb4', character_set_database = 'utf8mb4', character_set_server = 'utf8mb4'");
+        @$mysqli->set_charset('utf8mb4');
+        try {
+            @$mysqli->query("SET character_set_results = 'utf8mb4', character_set_client = 'utf8mb4', character_set_connection = 'utf8mb4'");
+        } catch (\mysqli_sql_exception $e) {
+            // Ignore restricted SET variables
+        }
 
         self::$connectionCache[$connKey] = $mysqli;
         return $mysqli;
@@ -268,7 +303,9 @@ class ConnectionManager {
                 }
             }
 
-            $useWpDb = !empty($data['use_wp_db']) && $data['use_wp_db'] !== '0';
+            $useWpDb = array_key_exists('use_wp_db', $data)
+                ? (!empty($data['use_wp_db']) && $data['use_wp_db'] !== '0')
+                : empty($data['dbserver']);
             $dbName = (string)($data['db'] ?? '');
             $dbServer = (string)($data['dbserver'] ?? '');
             $tables = (string)($data['tables'] ?? '');

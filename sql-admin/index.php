@@ -40,7 +40,10 @@ class Security {
         return $_SESSION['comyli_csrf'];
     }
 
-    public static function verifyCsrfToken(?string $token): bool {
+    public static function verifyCsrfToken(string|array|null $token): bool {
+        if (!is_string($token)) {
+            return false;
+        }
         if (self::$config && $cb = self::$config->get('csrf_validator')) {
             return $cb($token);
         }
@@ -90,7 +93,12 @@ class Database {
      * Executes a raw query (use only for trusted SELECTs or structural queries)
      */
     public function query(string $sql): \mysqli_result|bool {
-        return $this->mysqli->query($sql);
+        try {
+            return $this->mysqli->query($sql);
+        } catch (\mysqli_sql_exception $e) {
+            $this->customError = $e->getMessage();
+            return false;
+        }
     }
 
     /**
@@ -101,41 +109,46 @@ class Database {
      * @return \mysqli_result|bool|int Returns result for SELECT, affected_rows for INSERT/UPDATE/DELETE, or false on failure
      */
     public function executePrepared(string $sql, array $params = []) {
-        $stmt = $this->mysqli->prepare($sql);
-        if (!$stmt) {
-            $this->customError = $this->mysqli->error;
-            return false;
-        }
-
-        if (!empty($params)) {
-            $types = '';
-            foreach ($params as $param) {
-                if (is_int($param)) {
-                    $types .= 'i';
-                } elseif (is_float($param)) {
-                    $types .= 'd';
-                } else {
-                    $types .= 's';
-                }
+        try {
+            $stmt = $this->mysqli->prepare($sql);
+            if (!$stmt) {
+                $this->customError = $this->mysqli->error;
+                return false;
             }
-            $stmt->bind_param($types, ...$params);
-        }
 
-        if (!$stmt->execute()) {
-            $this->customError = $stmt->error ?: $this->mysqli->error;
+            if (!empty($params)) {
+                $types = '';
+                foreach ($params as $param) {
+                    if (is_int($param)) {
+                        $types .= 'i';
+                    } elseif (is_float($param)) {
+                        $types .= 'd';
+                    } else {
+                        $types .= 's';
+                    }
+                }
+                $stmt->bind_param($types, ...$params);
+            }
+
+            if (!$stmt->execute()) {
+                $this->customError = $stmt->error ?: $this->mysqli->error;
+                $stmt->close();
+                return false;
+            }
+
+            $result = $stmt->get_result(); // Only works for SELECT, SHOW, DESCRIBE
+            if ($result === false) {
+                $affected = $stmt->affected_rows;
+                $stmt->close();
+                return $affected >= 0 ? $affected : false;
+            }
+
             $stmt->close();
+            return $result;
+        } catch (\mysqli_sql_exception $e) {
+            $this->customError = $e->getMessage();
             return false;
         }
-
-        $result = $stmt->get_result(); // Only works for SELECT, SHOW, DESCRIBE
-        if ($result === false) {
-            $affected = $stmt->affected_rows;
-            $stmt->close();
-            return $affected >= 0 ? $affected : false;
-        }
-
-        $stmt->close();
-        return $result;
     }
 
     public function getError(): string {
@@ -158,7 +171,7 @@ class ConfigHandler {
 
     public function __construct(array $override = []) {
         $defaults = [
-            'version' => 30609,
+            'version' => 30700,
             'sqlLogDuration' => 60 * 60 * 24 * 7,
             'path' => [
                 'codejar' => 'assets/codejar.js',
@@ -332,30 +345,110 @@ class FieldHandler {
         }
 
         $str = (string)$value;
-        if (function_exists('esc_sql')) {
-            return "'" . esc_sql($str) . "'";
-        }
         if ($mysqli = $config->get('mysqli')) {
             if ($mysqli instanceof \mysqli) {
                 return "'" . $mysqli->real_escape_string($str) . "'";
             }
         }
+        if (function_exists('esc_sql')) {
+            return "'" . esc_sql($str) . "'";
+        }
         return "'" . addslashes($str) . "'";
     }
 
     /**
+     * Replaces SQL tokens outside string literals and SQL comments.
+     */
+    private static function replaceTokensOutsideLiterals(string $sql, callable $replacer): string {
+        $len = strlen($sql);
+        $out = '';
+        $buf = '';
+        $i = 0;
+        $quote = null;
+
+        while ($i < $len) {
+            $ch = $sql[$i];
+            $next = ($i + 1 < $len) ? $sql[$i + 1] : '';
+
+            if ($quote !== null) {
+                $out .= $ch;
+                if ($ch === '\\' && $next !== '') {
+                    $out .= $next;
+                    $i += 2;
+                    continue;
+                }
+                if ($ch === $quote) {
+                    if ($next === $quote) {
+                        $out .= $next;
+                        $i += 2;
+                        continue;
+                    }
+                    $quote = null;
+                }
+                $i++;
+                continue;
+            }
+
+            if ($ch === '-' && $next === '-') {
+                if ($buf !== '') {
+                    $out .= $replacer($buf);
+                    $buf = '';
+                }
+                $nl = strpos($sql, "\n", $i);
+                if ($nl === false) {
+                    $out .= substr($sql, $i);
+                    $i = $len;
+                } else {
+                    $out .= substr($sql, $i, $nl - $i + 1);
+                    $i = $nl + 1;
+                }
+                continue;
+            }
+
+            if ($ch === '/' && $next === '*') {
+                if ($buf !== '') {
+                    $out .= $replacer($buf);
+                    $buf = '';
+                }
+                $end = strpos($sql, '*/', $i + 2);
+                if ($end === false) {
+                    $out .= substr($sql, $i);
+                    $i = $len;
+                } else {
+                    $out .= substr($sql, $i, $end - $i + 2);
+                    $i = $end + 2;
+                }
+                continue;
+            }
+
+            if ($ch === "'" || $ch === '"' || $ch === '`') {
+                if ($buf !== '') {
+                    $out .= $replacer($buf);
+                    $buf = '';
+                }
+                $quote = $ch;
+                $out .= $ch;
+                $i++;
+                continue;
+            }
+
+            $buf .= $ch;
+            $i++;
+        }
+
+        if ($buf !== '') {
+            $out .= $replacer($buf);
+        }
+
+        return $out;
+    }
+
+    /**
      * Resolves dynamic context tokens ({current_user_id}, {current_user_name}, {get:param})
-     * and named placeholders (:param_name) in SQL queries.
+     * and named placeholders (:param_name) safely outside SQL string literals and comments.
      */
     public static function resolveParameters(string $sql, ConfigHandler $config): string {
-        // 1. Context Token: {current_user_id}
-        $userId = 0;
-        if (function_exists('get_current_user_id')) {
-            $userId = (int)get_current_user_id();
-        }
-        $sql = str_replace('{current_user_id}', (string)$userId, $sql);
-
-        // 2. Context Token: {current_user_name}
+        $userId = function_exists('get_current_user_id') ? (int)get_current_user_id() : 0;
         $userName = '';
         if (function_exists('wp_get_current_user')) {
             $u = wp_get_current_user();
@@ -363,16 +456,8 @@ class FieldHandler {
                 $userName = $u->user_login;
             }
         }
-        $sql = str_replace('{current_user_name}', self::escapeSqlLiteral($userName, $config), $sql);
 
-        // 3. Context Token: {get:param_name}
-        $sql = preg_replace_callback('/\{get:([a-zA-Z0-9_-]+)\}/', function($m) use ($config) {
-            $paramName = $m[1];
-            $val = isset($_GET[$paramName]) ? Security::unslash($_GET[$paramName]) : '';
-            return self::escapeSqlLiteral($val, $config);
-        }, $sql);
-
-        // 4. Named Placeholders :param_name
+        // Prepare :param_name map
         $params = $config->get('params');
         $paramMap = [];
         if (is_array($params)) {
@@ -391,25 +476,34 @@ class FieldHandler {
                 }
             }
         }
-
-        // Also merge $_GET params with lower priority (if not explicitly passed in params config)
         foreach ($_GET as $gk => $gv) {
             if (!isset($paramMap[$gk]) && is_scalar($gv)) {
                 $paramMap[$gk] = Security::unslash($gv);
             }
         }
 
-        if (!empty($paramMap)) {
-            $sql = preg_replace_callback('/:([a-zA-Z_][a-zA-Z0-9_]*)/', function($m) use ($paramMap, $config) {
-                $name = $m[1];
-                if (array_key_exists($name, $paramMap)) {
-                    return self::escapeSqlLiteral($paramMap[$name], $config);
-                }
-                return $m[0];
-            }, $sql);
-        }
-
-        return $sql;
+        return self::replaceTokensOutsideLiterals($sql, function (string $chunk) use ($config, $userId, $userName, $paramMap): string {
+            return (string)preg_replace_callback(
+                '/\{current_user_id\}|\{current_user_name\}|\{get:([a-zA-Z0-9_-]+)\}|:([a-zA-Z_][a-zA-Z0-9_]*)/',
+                function (array $m) use ($config, $userId, $userName, $paramMap): string {
+                    if ($m[0] === '{current_user_id}') {
+                        return (string)$userId;
+                    }
+                    if ($m[0] === '{current_user_name}') {
+                        return self::escapeSqlLiteral($userName, $config);
+                    }
+                    if (!empty($m[1])) {
+                        $val = (isset($_GET[$m[1]]) && is_scalar($_GET[$m[1]])) ? Security::unslash((string)$_GET[$m[1]]) : '';
+                        return self::escapeSqlLiteral($val, $config);
+                    }
+                    if (!empty($m[2]) && array_key_exists($m[2], $paramMap)) {
+                        return self::escapeSqlLiteral($paramMap[$m[2]], $config);
+                    }
+                    return $m[0];
+                },
+                $chunk
+            );
+        });
     }
 
     /**
@@ -525,10 +619,10 @@ class FilterHandler {
             $types .= str_repeat("s", count($forced['params']));
         }
 
-                // Volltextsuche (Search row)
+        // Volltextsuche (Search row)
         $searchKey = Security::base64urlEncode('search');
-        if (!empty($_GET[$searchKey])) {
-            $search = Security::unslash($_GET[$searchKey]);
+        if (isset($_GET[$searchKey]) && is_scalar($_GET[$searchKey]) && $_GET[$searchKey] !== '') {
+            $search = (string)Security::unslash((string)$_GET[$searchKey]);
             $orClauses = [];
             foreach ($fields as $field) {
                 // only search text/string fields or numeric
@@ -550,10 +644,12 @@ class FilterHandler {
             $keyFrom = Security::base64urlEncode("whereA01from_" . $field['name']);
             $keyTo = Security::base64urlEncode("whereA01to_" . $field['name']);
             
+            $rawFrom = (isset($_GET[$keyFrom]) && is_scalar($_GET[$keyFrom])) ? (string)$_GET[$keyFrom] : '';
+            $rawTo = (isset($_GET[$keyTo]) && is_scalar($_GET[$keyTo])) ? (string)$_GET[$keyTo] : '';
             // Handle Date Ranges
-            if ((isset($_GET[$keyFrom]) && $_GET[$keyFrom] !== '') || (isset($_GET[$keyTo]) && $_GET[$keyTo] !== '')) {
-                $valFrom = isset($_GET[$keyFrom]) ? Security::unslash($_GET[$keyFrom]) : '';
-                $valTo = isset($_GET[$keyTo]) ? Security::unslash($_GET[$keyTo]) : '';
+            if ($rawFrom !== '' || $rawTo !== '') {
+                $valFrom = $rawFrom !== '' ? (string)Security::unslash($rawFrom) : '';
+                $valTo = $rawTo !== '' ? (string)Security::unslash($rawTo) : '';
                 
                 if ($valFrom !== '' && $valTo !== '') {
                     $where[] = "`" . $field['name'] . "` BETWEEN ? AND ?";
@@ -571,8 +667,8 @@ class FilterHandler {
                 }
             }
             // Normal field handling
-            elseif (isset($_GET[$key]) && $_GET[$key] !== '') {
-                $val = Security::unslash($_GET[$key]);
+            elseif (isset($_GET[$key]) && is_scalar($_GET[$key]) && $_GET[$key] !== '') {
+                $val = (string)Security::unslash((string)$_GET[$key]);
                 
                 if (preg_match('/^(<=|>=|<|>|!=|=)\s*(.+)$/', trim($val), $matches)) {
                     $op = $matches[1];
@@ -748,7 +844,7 @@ class HtmlRenderer {
             $fkList = $fkConfig['input'][$info['name']] ?? $fkConfig['suggestion'][$info['name']];
             $placeholders = ['= Meier', '!~ Müller', '%GmbH%', '!= Leer'];
             $randomPlaceholder = $placeholders[array_rand($placeholders)];
-            return "<div style='display:flex;'><input $baseAttr list='" . Security::escapeAttr($fkList) . "' value='" . Security::escapeAttr($value) . "' placeholder='" . Security::escapeAttr($randomPlaceholder) . "' title='" . Security::escapeAttr($info['name']) . "'></div>";
+            return "<div style='display:flex;'><input $baseAttr list='" . Security::escapeAttr($this->scopedDatalistId((string)$fkList)) . "' value='" . Security::escapeAttr($value) . "' placeholder='" . Security::escapeAttr($randomPlaceholder) . "' title='" . Security::escapeAttr($info['name']) . "'></div>";
         }
 
         // Default text input
@@ -761,6 +857,10 @@ class HtmlRenderer {
         $randomPlaceholder = $placeholders[array_rand($placeholders)];
 
         return "<div style='display:flex;'><input type='text' $baseAttr value='" . Security::escapeAttr($value) . "' placeholder='" . Security::escapeAttr($randomPlaceholder) . "' title='" . Security::escapeAttr($info['name']) . "'></div>";
+    }
+
+    private function scopedDatalistId(string $id): string {
+        return ($this->uid !== '' ? $this->uid . '_' : '') . $id;
     }
 
     /**
@@ -835,7 +935,7 @@ class HtmlRenderer {
             }
             $out .= "</select>";
         } else {
-            $out = "<div class='td'><input name='" . Security::escapeAttr($info['name']) . "' list='" . Security::escapeAttr($fkList) . "' value='" . Security::escapeAttr($value) . "'";
+            $out = "<div class='td'><input name='" . Security::escapeAttr($info['name']) . "' list='" . Security::escapeAttr($this->scopedDatalistId($fkList)) . "' value='" . Security::escapeAttr($value) . "'";
             if ($param) $out .= " $param";
             if ($type == 'input') $out .= " data-strict='true'";
             $out .= " />";
@@ -856,7 +956,7 @@ class HtmlRenderer {
 
         $out = "<div class='td'>";
         $out .= "<input type='hidden' name='" . Security::escapeAttr($info['name']) . "' class='jsonInput' value='" . Security::escapeAttr($value) . "' />";
-        $out .= "<select class='select2Input' size='1' data-list='" . Security::escapeAttr($info['name']) . "' data-fk-list='" . Security::escapeAttr((string)$fkList) . "' multiple='multiple'";
+        $out .= "<select class='select2Input' size='1' data-label='" . Security::escapeAttr($info['name']) . "' data-list='" . Security::escapeAttr($this->scopedDatalistId($info['name'])) . "' data-fk-list='" . Security::escapeAttr($this->scopedDatalistId((string)$fkList)) . "' multiple='multiple'";
         if ($param) $out .= " $param";
         $out .= "></select></div>";
         return $out;
@@ -929,7 +1029,8 @@ class HtmlRenderer {
 
     private function mkTimestamp(array $info, string $value): string {
         if ($info['flag']['onUpdate'] ?? false) {
-            $ts = $value ? strtotime($value) : time();
+            $parsedTs = $value !== '' ? strtotime($value) : false;
+            $ts = ($parsedTs !== false) ? $parsedTs : time();
             $now = function_exists('wp_date') ? wp_date('d.m.Y', $ts) : gmdate('d.m.Y', $ts);
             $out = "<div class='td' name='" . Security::escapeAttr($info['name']) . "'>" . Security::escapeHtml($now);
             if ($info['flag']['primary'] ?? false) {
@@ -938,7 +1039,7 @@ class HtmlRenderer {
             $out .= "</div>";
         } else {
             $param = $this->config->getArray('param')[$info['name']] ?? '';
-            $out = "<div class='td'><input name='" . Security::escapeAttr($info['name']) . "' class='timestamp' type='datetime-local' value='" . Security::escapeAttr($value) . "'";
+            $out = "<div class='td'><input name='" . Security::escapeAttr($info['name']) . "' class='timestamp' type='datetime-local' step='1' value='" . Security::escapeAttr($value) . "'";
             if ($param) $out .= " $param";
             $out .= " />";
             if ($info['flag']['primary'] ?? false) {
@@ -1038,10 +1139,19 @@ class HtmlRenderer {
             $fileName = ($slashPos !== false) ? substr($path, $slashPos + 1) : $path;
             $fileNameShort = (strlen($fileName) > 12) ? substr($fileName, 0, 10) . "..." : $fileName;
 
+            $isSafeUrl = (bool)preg_match('/^(https?:\/\/|\/(?!\/))/i', trim($path)) && !preg_match('/^\s*(javascript|vbscript|data):/i', $path);
             if (file_exists($path)) {
-                $out .= "<a href='" . Security::escapeAttr($path) . "' target='_blank'>" . Security::escapeHtml($fileNameShort) . "</a>";
+                if ($isSafeUrl) {
+                    $out .= "<a href='" . Security::escapeAttr($path) . "' target='_blank' rel='noopener noreferrer'>" . Security::escapeHtml($fileNameShort) . "</a>";
+                } else {
+                    $out .= "<span>" . Security::escapeHtml($fileNameShort) . "</span>";
+                }
             } else {
-                $out .= "<a class='red' href='" . Security::escapeAttr($path) . "' target='_blank'>fehlt!</a>";
+                if ($isSafeUrl) {
+                    $out .= "<a class='red' href='" . Security::escapeAttr($path) . "' target='_blank' rel='noopener noreferrer'>fehlt!</a>";
+                } else {
+                    $out .= "<span class='red'>" . Security::escapeHtml($fileNameShort ?: 'fehlt!') . "</span>";
+                }
             }
         } elseif ($value !== '') {
             $out .= "<span><i>Bild-Blob vorhanden</i></span>";
@@ -1065,7 +1175,7 @@ class HtmlRenderer {
                         continue;
                     }
                     $options = $this->resolveForeignKeyOptions((string)$id);
-                    echo "<datalist id='" . Security::escapeAttr((string)$id) . "'>";
+                    echo "<datalist id='" . Security::escapeAttr($this->scopedDatalistId((string)$id)) . "'>";
                     foreach ($options as $opt) {
                         $labelAttr = ($opt['label'] !== $opt['value']) ? Security::escapeHtml($opt['label']) : '';
                         echo "<option value='" . Security::escapeAttr($opt['value']) . "'>" . $labelAttr . "</option>";
@@ -1077,12 +1187,12 @@ class HtmlRenderer {
     }
 
     public function renderTable(string $table, array $fields, array $rows, bool $editMode, bool $insertMode, int $totalRows, int $page, int $limit, string $qryName = ''): string {
-        $this->renderDatalists();
-
         static $instanceCounter = 0;
         $instanceCounter++;
         $this->uid = function_exists('wp_unique_id') ? wp_unique_id('comyli_') : ('comyli_' . $instanceCounter);
         $fspId = 'fsp_' . $this->uid;
+
+        $this->renderDatalists();
 
         $orderKey = Security::base64urlEncode('order');
         $dirKey = Security::base64urlEncode('d');
@@ -1159,36 +1269,49 @@ class HtmlRenderer {
 
         $hiddenCssRules = [];
         foreach ($initialHiddenCols as $hCol) {
-            $escapedSelectorCol = str_replace(['\\', '"'], ['\\\\', '\\"'], $hCol);
+            $escapedSelectorCol = str_replace(['\\', '"', '</'], ['\\\\', '\\"', '<\\/'], $hCol);
             $hiddenCssRules[] = ".table.select.comyli[data-comyli-uid=\"{$this->uid}\"] .td[data-col=\"{$escapedSelectorCol}\"] { display: none !important; }";
         }
         $out .= "<style class='comyli-user-hidden-css'>" . implode(' ', $hiddenCssRules) . "</style>";
 
-        // Pagination Menu
-        if ($this->config->get('pages')) {
-            $totalPages = $limit > 0 ? max(1, (int)ceil($totalRows / $limit)) : 1;
-            if ($page >= $totalPages) {
-                $page = $totalPages - 1;
-            }
+        $hasPK = false;
+        $hasLC = false;
+        foreach ($fields as $field) {
+            if (!empty($field['flag']['primary'])) $hasPK = true;
+            if (in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung'], true)) $hasLC = true;
+        }
+        $showPages = (bool)$this->config->get('pages');
+        $showMenu = $showPages || $this->config->get('edit') || $this->config->get('csvExport') || !empty($allColsMeta) || ($hasPK && $hasLC);
 
+        // Toolbar / Pagination Menu
+        if ($showMenu) {
             $out .= "<div class='tr menu comyli-no-print'><div class='td seitenListe'><div>";
-            $out .= "$totalRows Eintr&auml;ge | Seite: ";
-            $out .= "<select form='" . Security::escapeAttr($fspId) . "' name='" . Security::base64urlEncode('page') . "' class='page'>";
-            for ($i = 0; $i < $totalPages; $i++) {
-                $sel = ($i === $page) ? " selected" : "";
-                $out .= "<option value='$i'$sel>" . ($i + 1) . "</option>";
-            }
-            $out .= "</select>";
+            if ($showPages) {
+                $totalPages = $limit > 0 ? max(1, (int)ceil($totalRows / $limit)) : 1;
+                if ($page >= $totalPages) {
+                    $page = $totalPages - 1;
+                }
 
-            $out .= " <select form='" . Security::escapeAttr($fspId) . "' name='" . Security::base64urlEncode('limit') . "' class='limit'>";
-            $limits = [10, 50, 100, 200, 500, 1000];
-            if (!in_array($limit, $limits)) $limits[] = $limit;
-            sort($limits);
-            foreach ($limits as $l) {
-                $sel = ($l === $limit) ? " selected" : "";
-                $out .= "<option value='$l'$sel>$l Zeilen</option>";
+                $out .= "$totalRows Eintr&auml;ge | Seite: ";
+                $out .= "<select form='" . Security::escapeAttr($fspId) . "' name='" . Security::base64urlEncode('page') . "' class='page'>";
+                for ($i = 0; $i < $totalPages; $i++) {
+                    $sel = ($i === $page) ? " selected" : "";
+                    $out .= "<option value='$i'$sel>" . ($i + 1) . "</option>";
+                }
+                $out .= "</select>";
+
+                $out .= " <select form='" . Security::escapeAttr($fspId) . "' name='" . Security::base64urlEncode('limit') . "' class='limit'>";
+                $limits = [10, 50, 100, 200, 500, 1000];
+                if (!in_array($limit, $limits)) $limits[] = $limit;
+                sort($limits);
+                foreach ($limits as $l) {
+                    $sel = ($l === $limit) ? " selected" : "";
+                    $out .= "<option value='$l'$sel>$l Zeilen</option>";
+                }
+                $out .= "</select>";
+            } else {
+                $out .= "$totalRows Eintr&auml;ge";
             }
-            $out .= "</select>";
 
             // Bulk Delete Button
             if ($this->config->get('edit')) {
@@ -1208,12 +1331,6 @@ class HtmlRenderer {
                 $out .= " <button type='button' class='$colBtnClass' aria-expanded='false' title='Spalten individuell ein-/ausblenden'>$colBtnLabel</button>";
             }
 
-            $hasPK = false;
-            $hasLC = false;
-            foreach ($fields as $field) {
-                if (!empty($field['flag']['primary'])) $hasPK = true;
-                if (in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung'], true)) $hasLC = true;
-            }
             if ($hasPK && $hasLC) {
                 $out .= " <div style='margin-left:auto; display:flex; align-items:center; gap:5px;'>";
                 $out .= " <button type='button' class='comyli-btn-sync comyli-live-sync-btn' onclick='typeof COMYLI !== \"undefined\" && COMYLI.toggleLiveSync(this)' title='Live-Sync umschalten (Auto / An / Aus)' style='background-color:#3b82f6; color:white;'>&#128259; Live-Sync (Auto)</button>";
@@ -1259,8 +1376,15 @@ class HtmlRenderer {
         }
 
         // 1. Header
-        $currentOrder = isset($_GET[$orderKey]) ? (string)Security::unslash($_GET[$orderKey]) : '';
-        $currentDir = strtoupper(isset($_GET[$dirKey]) ? (string)Security::unslash($_GET[$dirKey]) : 'ASC');
+        $currentOrder = (isset($_GET[$orderKey]) && is_scalar($_GET[$orderKey])) ? (string)Security::unslash((string)$_GET[$orderKey]) : '';
+        $currentDir = strtoupper((isset($_GET[$dirKey]) && is_scalar($_GET[$dirKey])) ? (string)Security::unslash((string)$_GET[$dirKey]) : '');
+        if ($currentOrder === '' && $qryName === '' && $this->config->get('default_order')) {
+            $currentOrder = (string)$this->config->get('default_order');
+            $currentDir = strtoupper((string)($this->config->get('default_dir') ?: 'ASC'));
+        }
+        if (!in_array($currentDir, ['ASC', 'DESC'], true)) {
+            $currentDir = 'ASC';
+        }
 
         $out .= "<div class='tr b colNames comyli-colnames-row'>";
         $out .= "<div class='td' data-col='_actions'><input type='checkbox' class='comyli-bulk-select-all' title='Alle sichtbaren auswählen'></div>";
@@ -1463,6 +1587,10 @@ class ActionHandler {
 
         $btnSubmit = $postData['TA_btnSubmit'] ?? '';
         if (!$btnSubmit) return false;
+        if ($btnSubmit === '[Hinzuf]' && empty($this->config->get('insert'))) {
+            $this->db->customError = 'Das Hinzufügen neuer Einträge ist für diese Tabelle nicht erlaubt.';
+            return false;
+        }
 
         $visChecker = new HtmlRenderer($this->config, $this->db);
         $valueHMap = $this->config->getArray('valueH');
@@ -1566,7 +1694,7 @@ class ActionHandler {
                 continue;
             }
             if ($name === 'lastChangedUser') {
-                $user = 'System';
+                $user = isset($valueHMap['lastChangedUser']) ? (string)$valueHMap['lastChangedUser'] : 'System';
                 if (function_exists('wp_get_current_user') && \wp_get_current_user()->exists()) {
                     $user = \wp_get_current_user()->user_login;
                 }
@@ -1617,7 +1745,8 @@ class ActionHandler {
                 continue;
             }
 
-            if (($field['type'] ?? 0) == 1 && $val === '' && ($field['flag']['notNull'] ?? 0) != 0) {
+            $colType = (int)($field['type'] ?? 0);
+            if ($val === '' && ($field['flag']['notNull'] ?? 0) != 0 && in_array($colType, [1, 2, 3, 4, 5, 8, 9, 16, 246], true)) {
                 $val = '0';
             }
 
@@ -1838,12 +1967,14 @@ class App {
                     if ($newTs) {
                         echo "|TS|" . $newTs;
                     }
-                    return;
+                    if ($this->config->get('is_wp')) return;
+                    exit;
                 } else {
                     http_response_code(400);
                     $err = $this->db->customError ?: $this->db->getMysqli()->error;
                     echo "Fehler beim Speichern! " . Security::escapeHtml($err);
-                    return;
+                    if ($this->config->get('is_wp')) return;
+                    exit;
                 }
             }
         }
@@ -1854,7 +1985,8 @@ class App {
 
             http_response_code(400);
             echo "Fehler: Keine gültige Aktion für AJAX-Anfrage gefunden.";
-            return;
+            if ($this->config->get('is_wp')) return;
+            exit;
         }
 
         // Handle Routing
@@ -2154,13 +2286,22 @@ class App {
                     echo "<link rel='stylesheet' href='" . Security::escapeAttr($css) . "'>";
                 }
                 if ($customCss = $this->config->get('custom_css')) {
-                    $cleanCss = trim(preg_replace('/<\/?\s*style\b[^>]*>/i', '', (string)$customCss));
+                    $cleanCss = (string)$customCss;
+                    do {
+                        $prevCss = $cleanCss;
+                        $cleanCss = (string)preg_replace('/<\/?\s*style\b[^>]*>/i', '', $cleanCss);
+                    } while ($cleanCss !== $prevCss);
+                    $cleanCss = trim($cleanCss);
                     $strippedCss = function_exists('wp_strip_all_tags') ? wp_strip_all_tags($cleanCss) : (string)preg_replace('/<[^>]*>/', '', $cleanCss);
                     echo "<style class='comyli-custom-css'>\n" . $strippedCss . "\n</style>";
                 }
                 if ($customJs = $this->config->get('custom_js')) {
-                    $cleanJs = trim(preg_replace('/<\/?\s*script\b[^>]*>/i', '', (string)$customJs));
-                    echo "<script class='comyli-custom-js'>\n" . $cleanJs . "\n</script>";
+                    $cleanJs = (string)$customJs;
+                    do {
+                        $prevJs = $cleanJs;
+                        $cleanJs = (string)preg_replace('/<\/?\s*script\b[^>]*>/i', '', $cleanJs);
+                    } while ($cleanJs !== $prevJs);
+                    echo "<script class='comyli-custom-js'>\n" . trim($cleanJs) . "\n</script>";
                 }
                 if ($jquery = $this->config->getArray('path')['jquery'] ?? '') {
                     echo "<script src='" . Security::escapeAttr($jquery) . "'></script>";
@@ -2354,26 +2495,34 @@ class App {
         $filterHandler = new FilterHandler($this->config);
         $filterData = $filterHandler->getWhereClause($fields);
 
-        // Pagination logic
+        // Pagination logic (clamp page against totalRows BEFORE executing paginated query)
         $pageKey = Security::base64urlEncode('page');
         $limitKey = Security::base64urlEncode('limit');
-        $page = isset($_GET[$pageKey]) ? (int)Security::unslash($_GET[$pageKey]) : 0;
+        $page = (isset($_GET[$pageKey]) && is_scalar($_GET[$pageKey])) ? (int)Security::unslash((string)$_GET[$pageKey]) : 0;
         if ($page < 0) $page = 0;
 
-        $limit = isset($_GET[$limitKey]) ? (int)Security::unslash($_GET[$limitKey]) : (int)$this->config->get('limit', 100);
+        $limit = (isset($_GET[$limitKey]) && is_scalar($_GET[$limitKey])) ? (int)Security::unslash((string)$_GET[$limitKey]) : (int)$this->config->get('limit', 100);
         if ($limit <= 0) $limit = 100;
-
-        $offset = $page * $limit;
 
         $countSql = "SELECT COUNT(*) $fromClause" . $filterData['sql'];
         $countRes = $this->db->executePrepared($countSql, $filterData['params']);
         $totalRows = $countRes ? (int)$countRes->fetch_row()[0] : 0;
 
+        $totalPages = max(1, (int)ceil($totalRows / $limit));
+        if ($page >= $totalPages) {
+            $page = $totalPages - 1;
+        }
+        $offset = $page * $limit;
+
         // Sorting
         $orderKey = Security::base64urlEncode('order');
         $dirKey = Security::base64urlEncode('d');
-        $orderBy = isset($_GET[$orderKey]) ? (string)Security::unslash($_GET[$orderKey]) : '';
-        $dir = strtoupper(isset($_GET[$dirKey]) ? (string)Security::unslash($_GET[$dirKey]) : '');
+        $orderBy = (isset($_GET[$orderKey]) && is_scalar($_GET[$orderKey])) ? (string)Security::unslash((string)$_GET[$orderKey]) : '';
+        $dir = strtoupper((isset($_GET[$dirKey]) && is_scalar($_GET[$dirKey])) ? (string)Security::unslash((string)$_GET[$dirKey]) : '');
+        if ($orderBy === '' && !$isQuery && $this->config->get('default_order')) {
+            $orderBy = (string)$this->config->get('default_order');
+            $dir = strtoupper((string)($this->config->get('default_dir') ?: 'ASC'));
+        }
 
         $orderSql = '';
         if (!empty($orderBy) && in_array($dir, ['ASC', 'DESC'], true)) {
@@ -2399,7 +2548,7 @@ class App {
                 if ($this->config->get('is_wp')) return;
                 exit;
             }
-            echo "<div class='error'>Fehler beim Laden der Tabelle: " . Security::escapeHtml($this->db->getError()) . "</div></div></div>";
+            echo "<div class='comyli-error'>Fehler beim Laden der Tabelle: " . Security::escapeHtml($this->db->getError()) . "</div></div></div>";
             return;
         }
 

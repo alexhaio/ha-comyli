@@ -24,10 +24,38 @@ class QueryScheduler {
         add_action(self::CRON_HOOK, [$this, 'processScheduledQueries']);
         add_action('init', [$this, 'ensureCronScheduled']);
 
-        // Admin actions
+        // Admin actions & cleanup
         add_action('admin_post_comyli_download_archive', [$this, 'handleDownloadArchive']);
         add_action('admin_post_comyli_run_archive_now', [$this, 'handleManualRunArchive']);
         add_action('admin_post_comyli_delete_archive', [$this, 'handleDeleteArchive']);
+        add_action('before_delete_post', [$this, 'cleanupQueryArchivesOnDelete']);
+    }
+
+    /**
+     * Deletes archived CSV files when a comyli_query post is permanently deleted.
+     */
+    public function cleanupQueryArchivesOnDelete(int $postId): void {
+        if (get_post_type($postId) !== QueryManager::POST_TYPE) {
+            return;
+        }
+        $uploadDir = wp_upload_dir();
+        $baseDir = rtrim((string)($uploadDir['basedir'] ?? ''), '/\\') . '/ha-comyli-archives/' . $postId;
+        if (!is_dir($baseDir)) {
+            return;
+        }
+        $files = @scandir($baseDir);
+        if (is_array($files)) {
+            foreach ($files as $f) {
+                if ($f === '.' || $f === '..') {
+                    continue;
+                }
+                $p = $baseDir . '/' . $f;
+                if (is_file($p)) {
+                    wp_delete_file($p);
+                }
+            }
+        }
+        @rmdir($baseDir);
     }
 
     public function ensureCronScheduled(): void {
@@ -149,19 +177,27 @@ class QueryScheduler {
         $configHandler = new \Comyli\Standalone\ConfigHandler($cfg);
         $resolvedSql = \Comyli\Standalone\FieldHandler::resolveSQL((string)$queryId, $configHandler);
         if (empty($resolvedSql)) {
-            $resolvedSql = rtrim(trim(\Comyli\Standalone\FieldHandler::resolveParameters($sql, $configHandler)), "; \t\n\r\0\x0B");
+            return ['success' => false, 'message' => 'Abfrage (oder verschachtelte Unterabfrage) konnte nicht aufgelöst werden.'];
         }
 
-        // Detect unbound :param_name placeholders outside SQL string literals
-        $sqlWithoutStrings = preg_replace("/'(?:\\\\.|''|[^'])*'|\"(?:\\\\.|\"\"|[^\"])*\"/", '', $resolvedSql);
-        if (is_string($sqlWithoutStrings) && preg_match('/(?<![a-zA-Z0-9_]):([a-zA-Z_][a-zA-Z0-9_]*)/', $sqlWithoutStrings, $unbound)) {
+        // Detect unbound :param_name placeholders outside SQL string literals and SQL comments
+        $sqlWithoutCommentsOrStrings = preg_replace(
+            "/--[^\\r\\n]*|\/\*[\s\S]*?\*\/|'(?:\\\\.|''|[^'])*'|\"(?:\\\\.|\"\"|[^\"])*\"/",
+            '',
+            $resolvedSql
+        );
+        if (is_string($sqlWithoutCommentsOrStrings) && preg_match('/(?<![a-zA-Z0-9_]):([a-zA-Z_][a-zA-Z0-9_]*)/', $sqlWithoutCommentsOrStrings, $unbound)) {
             return [
                 'success' => false,
                 'message' => 'Ungebundener SQL-Parameter :' . $unbound[1] . ' kann bei der automatischen Archivierung nicht aufgelöst werden.',
             ];
         }
 
-        $res = @$conn->query($resolvedSql);
+        try {
+            $res = @$conn->query($resolvedSql);
+        } catch (\Throwable $e) {
+            return ['success' => false, 'message' => 'SQL-Ausführungsfehler: ' . $e->getMessage()];
+        }
         if (!$res || !($res instanceof \mysqli_result)) {
             $err = $conn->error ?: 'Unbekannter SQL-Fehler.';
             return ['success' => false, 'message' => 'SQL-Ausführungsfehler: ' . $err];
@@ -197,7 +233,8 @@ class QueryScheduler {
         $baseName = !empty($nameParts) ? implode('_', $nameParts) : 'abfrage_' . $queryId;
         $baseName = preg_replace('/_+/', '_', trim($baseName, '_'));
         $timestamp = function_exists('wp_date') ? wp_date('Y-m-d_H-i-s') : gmdate('Y-m-d_H-i-s');
-        $filename = $baseName . '_' . $timestamp . '.csv';
+        $archiveId = uniqid('arc_');
+        $filename = $baseName . '_' . $timestamp . '_' . substr($archiveId, -4) . '.csv';
         $filePath = $baseDir . $filename;
 
         $fp = @fopen($filePath, 'w');
@@ -235,7 +272,6 @@ class QueryScheduler {
         $fileSize = (int)@filesize($filePath);
 
         // Update archive metadata
-        $archiveId = uniqid('arc_');
         $archives = get_post_meta($queryId, self::META_ARCHIVES, true);
         if (!is_array($archives)) {
             $archives = [];
@@ -287,10 +323,10 @@ class QueryScheduler {
         $result = $this->archiveQuery($queryId);
 
         $redirectUrl = add_query_arg([
-            'post'   => $queryId,
-            'action' => 'edit',
+            'post'            => $queryId,
+            'action'          => 'edit',
             'comyli_archived' => $result['success'] ? '1' : '0',
-            'comyli_msg' => urlencode($result['message']),
+            'comyli_msg'      => $result['message'],
         ], admin_url('post.php'));
 
         wp_safe_redirect($redirectUrl);
@@ -315,6 +351,9 @@ class QueryScheduler {
         $post = get_post($queryId);
         if (!$post || $post->post_type !== QueryManager::POST_TYPE) {
             wp_die('Abfrage nicht gefunden.');
+        }
+        if ($post->post_status !== 'publish' && !current_user_can('edit_post', $post->ID)) {
+            wp_die('Keine Berechtigung zum Herunterladen dieses Abfrage-Archivs.');
         }
 
         // Direct capability check against the loaded query post

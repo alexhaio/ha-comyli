@@ -33,6 +33,21 @@ class PostType {
         // Custom Columns for the post list
         add_filter('manage_' . $this->config->plugin['type'] . '_posts_columns', [$this, 'setCustomColumns']);
         add_action('manage_' . $this->config->plugin['type'] . '_posts_custom_column', [$this, 'renderCustomColumn'], 10, 2);
+
+        // Never expose serialized table config in RSS feeds or excerpts
+        $cptType = $this->config->plugin['type'];
+        add_filter('get_the_excerpt', static function (string $excerpt, ?\WP_Post $post = null) use ($cptType): string {
+            if ($post && $post->post_type === $cptType) {
+                return '';
+            }
+            return $excerpt;
+        }, 10, 2);
+        add_filter('the_content_feed', static function (string $content) use ($cptType): string {
+            if (get_post_type() === $cptType) {
+                return '';
+            }
+            return $content;
+        });
     }
 
     public function enqueueAdminScripts($hook): void {
@@ -67,11 +82,12 @@ class PostType {
         ];
 
         $args = [
-            'labels'             => $labels,
-            'public'             => true,
-            'publicly_queryable' => true,
-            'show_ui'            => true,
-            'show_in_menu'       => true,
+            'labels'              => $labels,
+            'public'              => true,
+            'publicly_queryable'  => true,
+            'exclude_from_search' => true,
+            'show_ui'             => true,
+            'show_in_menu'        => true,
             'query_var'          => true,
             'rewrite'            => ['slug' => 'tabelle'],
             'capability_type'    => 'post',
@@ -193,7 +209,7 @@ class PostType {
                         <?php foreach ($linkedQueries as $lq): 
                             $slug = $lq->post_name ?: 'abfrage-' . $lq->ID;
                             $cap = get_post_meta($lq->ID, QueryManager::META_CAPABILITY, true);
-                            $editUrl = get_edit_post_link($lq->ID);
+                            $editUrl = get_edit_post_link($lq->ID) ?: '';
                         ?>
                             <tr>
                                 <td><strong><a href="<?php echo esc_url($editUrl); ?>" target="_blank"><?php echo esc_html($lq->post_title); ?></a></strong></td>
@@ -379,34 +395,48 @@ class PostType {
             }
         }
 
+        $rawLimit = isset($_POST['comyli_limit']) ? trim((string)wp_unslash($_POST['comyli_limit'])) : '';
+        $limit = ($rawLimit === '') ? 100 : max(1, absint($rawLimit));
+
         $data = [
-            'use_wp_db'   => isset($_POST['comyli_use_wp_db']) ? 1 : 0,
-            'db'          => isset($_POST['comyli_db']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_db'])) : '',
-            'dbuser'      => isset($_POST['comyli_dbuser']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_dbuser'])) : '',
-            'dbpass'      => $dbpass,
-            'dbserver'    => isset($_POST['comyli_dbserver']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_dbserver'])) : '',
-            'tables'      => isset($_POST['comyli_tables']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_tables'])) : '',
-            'limit'       => max(1, isset($_POST['comyli_limit']) ? absint(wp_unslash($_POST['comyli_limit'])) : 100),
-            'edit'        => isset($_POST['comyli_edit']) ? 1 : 0,
-            'primaryEdit' => isset($_POST['comyli_primaryEdit']) ? 1 : 0,
-            'listQueries' => isset($_POST['comyli_listQueries']) ? 1 : 0,
-            'listTables'  => isset($_POST['comyli_listTables']) ? 1 : 0,
+            'use_wp_db'       => isset($_POST['comyli_use_wp_db']) ? 1 : 0,
+            'db'              => isset($_POST['comyli_db']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_db'])) : '',
+            'dbuser'          => isset($_POST['comyli_dbuser']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_dbuser'])) : '',
+            'dbpass'          => $dbpass,
+            'dbserver'        => isset($_POST['comyli_dbserver']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_dbserver'])) : '',
+            'tables'          => isset($_POST['comyli_tables']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_tables'])) : '',
+            'limit'           => $limit,
+            'edit'            => isset($_POST['comyli_edit']) ? 1 : 0,
+            'primaryEdit'     => isset($_POST['comyli_primaryEdit']) ? 1 : 0,
+            'listQueries'     => isset($_POST['comyli_listQueries']) ? 1 : 0,
+            'listTables'      => isset($_POST['comyli_listTables']) ? 1 : 0,
             'csvExport'       => isset($_POST['comyli_csvExport']) ? 1 : 0,
             'showTypes'       => isset($_POST['comyli_showTypes']) ? 1 : 0,
             'capability_view' => isset($_POST['comyli_capability_view']) ? trim(sanitize_text_field(wp_unslash((string)$_POST['comyli_capability_view']))) : '',
             'capability_edit' => isset($_POST['comyli_capability_edit']) ? trim(sanitize_text_field(wp_unslash((string)$_POST['comyli_capability_edit']))) : '',
         ];
 
-        $rawCss = isset($_POST['comyli_custom_css']) ? wp_unslash($_POST['comyli_custom_css']) : '';
-        $customCss = trim(preg_replace('/^<\s*style[^>]*>|<\s*\/\s*style\s*>$/i', '', $rawCss));
-        $data['custom_css'] = $customCss;
+        $stripTagWrapper = static function (string $input, string $tag): string {
+            $pattern = '/<\/?\s*' . $tag . '\b[^>]*>/i';
+            do {
+                $prev = $input;
+                $input = (string)preg_replace($pattern, '', $input);
+            } while ($input !== $prev);
+            return trim($input);
+        };
 
-        $rawJs = isset($_POST['comyli_custom_js']) ? wp_unslash($_POST['comyli_custom_js']) : '';
-        $customJs = trim(preg_replace('/^<\s*script[^>]*>|<\s*\/\s*script\s*>$/i', '', $rawJs));
-        $data['custom_js'] = $customJs;
+        $rawCss = isset($_POST['comyli_custom_css']) ? (string)wp_unslash($_POST['comyli_custom_css']) : '';
+        $data['custom_css'] = $stripTagWrapper($rawCss, 'style');
+
+        if (current_user_can('unfiltered_html')) {
+            $rawJs = isset($_POST['comyli_custom_js']) ? (string)wp_unslash($_POST['comyli_custom_js']) : '';
+            $data['custom_js'] = $stripTagWrapper($rawJs, 'script');
+        } else {
+            $data['custom_js'] = (string)get_post_meta($post_id, '_comyli_custom_js', true);
+        }
 
         $rawAdvanced = isset($_POST['comyli_advanced_config']) ? wp_unslash($_POST['comyli_advanced_config']) : '';
-        $trimmedAdvanced = trim($rawAdvanced);
+        $trimmedAdvanced = trim((string)$rawAdvanced);
         $data['advanced_config'] = $trimmedAdvanced;
 
         $tKey = 'comyli_json_error_' . $post_id . '_' . get_current_user_id();
@@ -421,16 +451,18 @@ class PostType {
             delete_transient($tKey);
         }
 
-        // Save to individual post meta fields
+        // Save to individual post meta fields (wp_slash compensates for update_post_meta's internal wp_unslash)
         foreach ($data as $key => $val) {
-            update_post_meta($post_id, '_comyli_' . $key, $val);
+            update_post_meta($post_id, '_comyli_' . $key, wp_slash($val));
         }
 
-        // Save serialized copy to post_content (properly slashed for wp_insert_post)
+        // Save serialized copy to post_content WITHOUT plaintext dbpass (kept strictly in _comyli_dbpass postmeta)
+        $postContentData = $data;
+        $postContentData['dbpass'] = '';
         remove_action('save_post_' . $this->config->plugin['type'], [$this, 'savePost']);
         wp_update_post([
             'ID'           => $post_id,
-            'post_content' => wp_slash(serialize($data))
+            'post_content' => wp_slash(serialize($postContentData))
         ]);
         add_action('save_post_' . $this->config->plugin['type'], [$this, 'savePost']);
     }

@@ -10,7 +10,25 @@
         RangeControl,
         ColorPalette,
     } = wp.components;
-    const ServerSideRender = wp.serverSideRender || wp.components.ServerSideRender;
+    const ServerSideRender = wp.serverSideRender || (wp.components && wp.components.ServerSideRender);
+
+    function initEditorCharts() {
+        if (typeof window.Chart === 'undefined') return;
+        document.querySelectorAll('canvas.comyli-chart-canvas[data-chart-config]').forEach(function (canvas) {
+            if (canvas.dataset.comyliChartDone === '1') return;
+            try {
+                var cfg = JSON.parse(canvas.dataset.chartConfig || '{}');
+                canvas.dataset.comyliChartDone = '1';
+                new window.Chart(canvas, cfg);
+            } catch (err) {}
+        });
+    }
+
+    if (typeof MutationObserver !== 'undefined' && document.body) {
+        new MutationObserver(function () {
+            initEditorCharts();
+        }).observe(document.body, { childList: true, subtree: true });
+    }
 
     const blockData = window.comyliBlockData || { queries: [], tables: [] };
 

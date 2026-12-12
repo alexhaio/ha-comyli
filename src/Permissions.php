@@ -77,7 +77,7 @@ class Permissions {
             return true;
         }
 
-        $defaultCap = 'read';
+        $defaultCap = 'manage_options';
         if (class_exists(__NAMESPACE__ . '\\ConnectionManager')) {
             $lookup = ($tableId !== null && $tableId > 0) ? $tableId : $tableName;
             $tableConfig = ConnectionManager::resolve_table_config($lookup, true);
@@ -110,15 +110,13 @@ class Permissions {
             return true;
         }
 
-        $defaultCap = 'edit_posts';
+        $defaultCap = 'manage_options';
         if (class_exists(__NAMESPACE__ . '\\ConnectionManager')) {
             $lookup = ($tableId !== null && $tableId > 0) ? $tableId : $tableName;
             $tableConfig = ConnectionManager::resolve_table_config($lookup, true);
             if ($tableConfig !== null) {
                 $configuredEditCap = trim((string)($tableConfig['capability_edit'] ?? ''));
-                if ($configuredEditCap !== '') {
-                    $defaultCap = $configuredEditCap;
-                }
+                $defaultCap = ($configuredEditCap !== '') ? $configuredEditCap : 'edit_posts';
             }
         }
 

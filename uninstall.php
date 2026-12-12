@@ -14,7 +14,7 @@ defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 $ha_comyli_posts = get_posts(
 	[
 		'post_type'      => [ 'comyli', 'comyli_query' ],
-		'post_status'    => 'any',
+		'post_status'    => [ 'publish', 'pending', 'draft', 'future', 'private', 'trash', 'auto-draft' ],
 		'posts_per_page' => -1,
 		'fields'         => 'ids',
 	]

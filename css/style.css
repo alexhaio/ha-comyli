@@ -3,6 +3,7 @@
 .comyli.comyli-clean-layout {
     margin: 0;
     border: none;
+    border-radius: 0;
     box-shadow: none;
     background: transparent;
     width: 100%;
@@ -19,6 +20,7 @@
     font-size: 12px;
     font-weight: 500;
     text-decoration: none;
+    transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
 }
 .comyli-doc-link:hover {
     background: #dbeafe;

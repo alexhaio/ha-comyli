@@ -186,22 +186,22 @@ class Shortcode {
                 $ctxToken = isset($_GET['comyli_ctx']) ? (string)wp_unslash($_GET['comyli_ctx']) : '';
                 if ($ctxToken !== '') {
                     $ctx = self::verifyContext($ctxToken);
-                    if ($ctx !== null) {
-                        if ($isCsv && empty($ctx['csvExport'])) {
-                            return;
-                        }
-                        self::renderDirect($ctx, $this->pluginConfig);
-                        return;
+                    if ($ctx === null) {
+                        wp_die('Ungültiger Sicherheitskontext.', '', ['response' => 403]);
                     }
+                    if ($isCsv && empty($ctx['csvExport'])) {
+                        wp_die('CSV-Export ist für diese Ansicht deaktiviert.', '', ['response' => 403]);
+                    }
+                    self::renderDirect($ctx, $this->pluginConfig);
+                    return;
                 }
 
-                $id = isset($_GET['comyli_id']) ? (int)$_GET['comyli_id'] : 0;
-                if (!$id && is_singular($this->pluginConfig->plugin['type'])) {
+                // Unsigned CSV/img exports are only allowed directly on the table CPT singular permalink
+                if (is_singular($this->pluginConfig->plugin['type'])) {
                     $id = (int)get_the_ID();
-                }
-
-                if ($id > 0) {
-                    $this->renderShortcode(['id' => $id]);
+                    if ($id > 0) {
+                        $this->renderShortcode(['id' => $id]);
+                    }
                 }
             }
         }
@@ -362,7 +362,7 @@ class Shortcode {
         }
 
         // Check Permissions (Query & Table)
-        $queryToCheck = (string)($config['query'] ?? ($config['qry'] ?? ''));
+        $queryToCheck = !empty($config['query']) ? (string)$config['query'] : (string)($config['qry'] ?? '');
         if ($queryToCheck !== '' && class_exists(Permissions::class) && !Permissions::can_view_query($queryToCheck, $postId ?: null)) {
             return '<div class="comyli-error">Keine Berechtigung zum Anzeigen dieser Abfrage.</div>';
         }
@@ -509,7 +509,7 @@ class Shortcode {
                 $cssParts[] = (string)$config['custom_css'];
             }
 
-            $queryName = (string)($config['query'] ?? ($config['qry'] ?? ''));
+            $queryName = !empty($config['query']) ? (string)$config['query'] : (string)($config['qry'] ?? '');
             $queryPost = null;
             if ($queryName !== '') {
                 $queryPost = QueryManager::find_query_post($queryName, $postId ?: null);

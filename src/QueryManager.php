@@ -292,7 +292,7 @@ class QueryManager {
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only status notice after redirect
         if (isset($_GET['comyli_archived'])) {
             // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-            $msg = isset($_GET['comyli_msg']) ? sanitize_text_field(urldecode(wp_unslash((string)$_GET['comyli_msg']))) : '';
+            $msg = isset($_GET['comyli_msg']) ? sanitize_text_field(wp_unslash((string)$_GET['comyli_msg'])) : '';
             // phpcs:ignore WordPress.Security.NonceVerification.Recommended
             if ($_GET['comyli_archived'] === '1') {
                 echo '<div class="notice notice-success is-dismissible" style="margin:10px 0;"><p>' . esc_html($msg ?: 'Abfrage erfolgreich ausgeführt und archiviert.') . '</p></div>';
@@ -547,7 +547,7 @@ class QueryManager {
                 if ($tableId > 0) {
                     $tbl = get_post($tableId);
                     if ($tbl) {
-                        $editUrl = get_edit_post_link($tableId);
+                        $editUrl = get_edit_post_link($tableId) ?: '';
                         echo '<a href="' . esc_url($editUrl) . '"><strong>' . esc_html($tbl->post_title) . '</strong></a>';
                     } else {
                         echo '<span style="color:#64748b;">Tabelle #' . absint($tableId) . '</span>';
@@ -650,15 +650,21 @@ class QueryManager {
         }
 
         if (isset($_POST['comyli_query_custom_css'])) {
-            $rawCss = wp_unslash($_POST['comyli_query_custom_css']);
-            $css = trim(preg_replace('/^<\s*style[^>]*>|<\s*\/\s*style\s*>$/i', '', $rawCss));
-            update_post_meta($post_id, self::META_CUSTOM_CSS, $css);
+            $rawCss = (string)wp_unslash($_POST['comyli_query_custom_css']);
+            do {
+                $prevCss = $rawCss;
+                $rawCss = (string)preg_replace('/<\/?\s*style\b[^>]*>/i', '', $rawCss);
+            } while ($rawCss !== $prevCss);
+            update_post_meta($post_id, self::META_CUSTOM_CSS, wp_slash(trim($rawCss)));
         }
 
-        if (isset($_POST['comyli_query_custom_js'])) {
-            $rawJs = wp_unslash($_POST['comyli_query_custom_js']);
-            $js = trim(preg_replace('/^<\s*script[^>]*>|<\s*\/\s*script\s*>$/i', '', $rawJs));
-            update_post_meta($post_id, self::META_CUSTOM_JS, $js);
+        if (isset($_POST['comyli_query_custom_js']) && current_user_can('unfiltered_html')) {
+            $rawJs = (string)wp_unslash($_POST['comyli_query_custom_js']);
+            do {
+                $prevJs = $rawJs;
+                $rawJs = (string)preg_replace('/<\/?\s*script\b[^>]*>/i', '', $rawJs);
+            } while ($rawJs !== $prevJs);
+            update_post_meta($post_id, self::META_CUSTOM_JS, wp_slash(trim($rawJs)));
         }
         
         // Associated table / external DB
@@ -873,9 +879,12 @@ class QueryManager {
 
         $metaKeys = [self::META_TABLE_ID, self::META_CAPABILITY, self::META_DESCRIPTION, self::META_CUSTOM_CSS, self::META_CUSTOM_JS];
         foreach ($metaKeys as $metaKey) {
+            if ($metaKey === self::META_CUSTOM_JS && !current_user_can('unfiltered_html')) {
+                continue;
+            }
             if (metadata_exists('post', $revisionId, $metaKey)) {
                 $metaVal = get_metadata('post', $revisionId, $metaKey, true);
-                update_post_meta($postId, $metaKey, $metaVal);
+                update_post_meta($postId, $metaKey, wp_slash($metaVal));
             }
         }
     }

@@ -112,9 +112,17 @@ class Blocks {
         $ver = defined('HA_COMYLI_VERSION') ? HA_COMYLI_VERSION : '3.6.3';
 
         wp_register_script(
+            'comyli-chartjs',
+            $url . 'js/chart.umd.min.js',
+            [],
+            '4.4.2',
+            ['in_footer' => true]
+        );
+
+        wp_register_script(
             'ha-comyli-blocks-js',
             $url . 'js/blocks.js',
-            ['wp-blocks', 'wp-element', 'wp-components', 'wp-block-editor'],
+            ['wp-blocks', 'wp-element', 'wp-components', 'wp-block-editor', 'wp-server-side-render', 'comyli-chartjs'],
             $ver,
             ['in_footer' => true]
         );
@@ -138,6 +146,12 @@ class Blocks {
             ]);
             foreach ($cptQueries as $cq) {
                 $slug = $cq->post_name ?: sanitize_title($cq->post_title);
+                if ($cq->post_status === 'draft' && (!function_exists('current_user_can') || !current_user_can('edit_post', $cq->ID))) {
+                    continue;
+                }
+                if (class_exists(Permissions::class) && !Permissions::can_view_query($slug)) {
+                    continue;
+                }
                 $cap = get_post_meta($cq->ID, QueryManager::META_CAPABILITY, true);
                 $capTag = $cap ? " [🔒 {$cap}]" : '';
                 $queryList[$slug] = [
@@ -150,10 +164,11 @@ class Blocks {
         ksort($queryList);
         $queries = array_values($queryList);
 
-        // Discover database tables (WordPress DB + external tables from CoMyLi post types)
+        // Discover database tables (WordPress DB only for manage_options; external/CPT tables only if user can access)
         global $wpdb;
         $tables = [];
-        if ($wpdb) {
+        $canManageOptions = function_exists('current_user_can') && current_user_can('manage_options');
+        if ($wpdb && $canManageOptions) {
             $rawTables = $wpdb->get_col("SHOW TABLES");
             if ($rawTables) {
                 $tables = $rawTables;
@@ -163,9 +178,13 @@ class Blocks {
         if (class_exists(ConnectionManager::class)) {
             $tableOptions = ConnectionManager::get_all_tables_options();
             foreach ($tableOptions as $to) {
+                $toId = (int)($to['id'] ?? 0);
                 if (!empty($to['tables'])) {
                     $split = array_filter(array_map('trim', explode(',', $to['tables'])));
                     foreach ($split as $tbl) {
+                        if (!$canManageOptions && !(($toId > 0 && current_user_can('edit_post', $toId)) || (class_exists(Permissions::class) && Permissions::can_view_table($tbl, $toId ?: null)))) {
+                            continue;
+                        }
                         if (!in_array($tbl, $tables, true)) {
                             $tables[] = $tbl;
                         }
@@ -201,6 +220,13 @@ class Blocks {
 
         if (!empty($query) && class_exists(Permissions::class) && !Permissions::can_view_query($query)) {
             return '<div class="comyli-error">Keine Berechtigung zum Anzeigen dieser Abfrage (erforderliche Capability fehlt).</div>';
+        }
+
+        if (empty($query) && !empty($table)) {
+            $tableCfg = class_exists(ConnectionManager::class) ? ConnectionManager::resolve_table_config($table, true) : null;
+            if (!$tableCfg && (!function_exists('current_user_can') || !current_user_can('manage_options'))) {
+                return '<div class="comyli-error">Keine Berechtigung: Tabelle ist nicht über CoMyLi freigegeben.</div>';
+            }
         }
 
         $args = [
@@ -279,7 +305,11 @@ class Blocks {
             return '<div class="comyli-error">Abfrage konnte nicht geladen werden.</div>';
         }
 
-        $res = @$conn->query($sql);
+        try {
+            $res = @$conn->query($sql);
+        } catch (\Throwable $e) {
+            return '<div class="comyli-error">Abfragefehler: ' . esc_html($e->getMessage()) . '</div>';
+        }
         if (!$res || !($res instanceof \mysqli_result)) {
             return '<div class="comyli-error">Abfragefehler: ' . esc_html($conn->error ?: 'Keine Daten gefunden') . '</div>';
         }
@@ -357,7 +387,7 @@ class Blocks {
                 <h4 class="comyli-chart-title"><?php echo esc_html($title); ?></h4>
             <?php endif; ?>
             <div class="comyli-chart-canvas-wrap" style="height: <?php echo absint($height); ?>px;">
-                <canvas id="<?php echo esc_attr($chartId); ?>"></canvas>
+                <canvas id="<?php echo esc_attr($chartId); ?>" class="comyli-chart-canvas" data-chart-config="<?php echo esc_attr($chartJson ?: '{}'); ?>"></canvas>
             </div>
         </div>
         <?php
@@ -428,7 +458,13 @@ class Blocks {
             }
         }
 
-        $formattedVal = is_numeric($val) ? number_format_i18n((float)$val) : (string)$val;
+        if (is_numeric($val)) {
+            $fVal = (float)$val;
+            $decimals = ($fVal != floor($fVal)) ? 2 : 0;
+            $formattedVal = number_format_i18n($fVal, $decimals);
+        } else {
+            $formattedVal = (string)$val;
+        }
         $title = !empty($attributes['title']) ? (string)$attributes['title'] : 'Kennzahl';
         $unit = !empty($attributes['unit']) ? (string)$attributes['unit'] : '';
         $trend = !empty($attributes['trend']) ? (string)$attributes['trend'] : '';
