@@ -1348,6 +1348,15 @@ COMYLI.isReady = true;
 		});
 	}
 
+	function syncToolbarHeight(tbl) {
+		if (!tbl) return;
+		var cell = tbl.querySelector('.seitenListe');
+		var bar = cell ? cell.firstElementChild : null;
+		if (!cell || !bar) return;
+		var h = bar.offsetHeight;
+		cell.style.height = h > 52 ? (h + 'px') : '';
+	}
+
 	COMYLI.initTable = function (root) {
 		COMYLI.bindDelegatedEvents();
 
@@ -1374,7 +1383,15 @@ COMYLI.isReady = true;
 			COMYLI.initCodeEditors(tbl);
 			COMYLI.initColumnVisibility(tbl);
 			COMYLI.initFloatingScrollbar(tbl);
+			syncToolbarHeight(tbl);
 		});
+
+		if (!COMYLI._toolbarResizeBound) {
+			COMYLI._toolbarResizeBound = true;
+			window.addEventListener('resize', function () {
+				document.querySelectorAll('.table.select.comyli').forEach(syncToolbarHeight);
+			});
+		}
 
 		scrollHandler();
 	};

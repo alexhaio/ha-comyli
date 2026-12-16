@@ -4,7 +4,7 @@ Tags: mysql, admin, table, crud, gutenberg
 Requires at least: 6.6
 Requires PHP: 8.0
 Tested up to: 7.2
-Stable tag: 3.7.2
+Stable tag: 3.7.3
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -89,6 +89,9 @@ Note: Placeholders are automatically escaped and quoted as SQL literals where ap
 4. Add tables or queries via Gutenberg blocks, shortcode `[comyli_table query="MyQuery" layout="clean"]`, or in PHP via `echo comyli_render(['query' => 'MyQuery']);`.
 
 == Changelog ==
+
+= 3.7.3 =
+* Fixed: Restored explicit `height: 52px` on `.comyli .seitenListe` (`display: table-cell` ignores `min-height`) and added `syncToolbarHeight()` in `sql-admin/functions.js` so wrapped toolbars never overlap the search/filter row underneath.
 
 = 3.7.2 =
 * Fixed: Preserved non-form query parameters (such as `?p=` or sibling table parameters) in `COMYLI.buildMergedFormUrl()` when submitting filter/sort/pagination via `history.pushState()`, and strengthened `getActiveTableParam()` `.comyli-layout` container resolution (`sql-admin/functions.js`).
