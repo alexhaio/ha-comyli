@@ -4,7 +4,7 @@ Tags: mysql, admin, table, crud, gutenberg
 Requires at least: 6.6
 Requires PHP: 8.0
 Tested up to: 7.2
-Stable tag: 3.7.3
+Stable tag: 3.8.0
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -89,6 +89,13 @@ Note: Placeholders are automatically escaped and quoted as SQL literals where ap
 4. Add tables or queries via Gutenberg blocks, shortcode `[comyli_table query="MyQuery" layout="clean"]`, or in PHP via `echo comyli_render(['query' => 'MyQuery']);`.
 
 == Changelog ==
+
+= 3.8.0 =
+* Added: Auto-discovery of SQL foreign key constraints via `INFORMATION_SCHEMA.KEY_COLUMN_USAGE` (`addConstraints()`) with configurable `$config['foreignKey']['display'][$refTable]` and automatic display column detection (`nachname`+`vorname`, `bezeichnung`, `name`, `titel`, `grund`, etc.).
+* Added: Automatic FK UI mode resolution (`select` for `<= 200` options, `datalist` for `> 200`, or explicit `foreignKey['mode'][$col]`) across Edit, Add, ReadOnly (`<span class="selectInfo">`), and Filter-row (`<select class="filter">` with `= ID` values), plus selective `<datalist>` emission.
+* Added: `DATETIME ON UPDATE CURRENT_TIMESTAMP` detection via `SHOW FULL COLUMNS` (`Extra`) in `FieldHandler::getFieldInfo()`, enforcing read-only UI rendering and automatic skip on save.
+* Added: `ActionHandler::handlePost()` conversion of `$config['format']['decimalSeparator']` back to `.` on `FLOAT`/`DOUBLE`/`DECIMAL` columns, plus `{now}` support for `valueP` insert defaults.
+* Added: Unified `HtmlRenderer::fsFileLink()` helper for clickable, XSS-safe file links on `VARCHAR` file paths (`[FS_FILE]`, `./files/`, `./dokumente/`, `./sprachzertifikate/`, `./personen-vermerke/`) in both Edit (`mkText`) and ReadOnly views.
 
 = 3.7.3 =
 * Fixed: Restored explicit `height: 52px` on `.comyli .seitenListe` (`display: table-cell` ignores `min-height`) and added `syncToolbarHeight()` in `sql-admin/functions.js` so wrapped toolbars never overlap the search/filter row underneath.

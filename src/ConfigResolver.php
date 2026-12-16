@@ -89,6 +89,14 @@ class ConfigResolver {
                     $context['columns'][$colName] = $resolvedDef;
                 }
 
+                // Insert-only default value (valueP)
+                if (isset($colSettings['default_insert'])) {
+                    $rawIns = $colSettings['default_insert'];
+                    $resolvedIns = ($rawIns === '{now}') ? '{now}' : self::resolveTokens($rawIns, $context, $mysqli);
+                    $config['valueP'][$colName] = $resolvedIns;
+                    $context['columns'][$colName] = $resolvedIns;
+                }
+
                 // Forced hidden value (valueH)
                 if (isset($colSettings['forced'])) {
                     $resolvedForced = self::resolveTokens($colSettings['forced'], $context, $mysqli);
@@ -160,15 +168,22 @@ class ConfigResolver {
         $isLightweightAction = (isset($_GET['action']) && $_GET['action'] === 'heartbeat')
             || ($requestUri !== '' && str_contains($requestUri, '/comyli/v1/heartbeat'));
 
-        // 6. Foreign Keys
+        // 6. Foreign Keys & Display Expressions
+        if (!$isLightweightAction && !empty($advancedConfig['foreign_key_display']) && is_array($advancedConfig['foreign_key_display'])) {
+            foreach ($advancedConfig['foreign_key_display'] as $refTable => $displayExpr) {
+                if (is_string($refTable) && $refTable !== '' && is_string($displayExpr) && trim($displayExpr) !== '') {
+                    $config['foreignKey']['display'][$refTable] = trim($displayExpr);
+                }
+            }
+        }
         if (!$isLightweightAction && !empty($advancedConfig['foreign_keys']) && is_array($advancedConfig['foreign_keys'])) {
             foreach ($advancedConfig['foreign_keys'] as $colName => $fkDef) {
                 if (!is_array($fkDef)) {
                     continue;
                 }
 
-                $rawMode = (string)($fkDef['mode'] ?? 'input');
-                $mode = in_array($rawMode, ['input', 'suggestion', 'select', 'select2'], true) ? $rawMode : 'input';
+                $explicitMode = isset($fkDef['mode']) ? (string)$fkDef['mode'] : '';
+                $mode = in_array($explicitMode, ['input', 'datalist', 'suggestion', 'select', 'select2'], true) ? $explicitMode : 'input';
                 $listKey = !empty($fkDef['list_key']) ? (string)$fkDef['list_key'] : $colName;
                 $source = $fkDef['source'] ?? 'sql';
 
@@ -239,6 +254,9 @@ class ConfigResolver {
                 }
 
                 $config['foreignKey'][$mode][$colName] = $listKey;
+                if ($explicitMode !== '' && in_array($explicitMode, ['input', 'datalist', 'suggestion', 'select', 'select2'], true)) {
+                    $config['foreignKey']['mode'][$colName] = $explicitMode;
+                }
             }
         }
 

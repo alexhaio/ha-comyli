@@ -182,7 +182,7 @@ class ConfigHandler {
 
     public function __construct(array $override = []) {
         $defaults = [
-            'version' => 30703,
+            'version' => 30800,
             'sqlLogDuration' => 60 * 60 * 24 * 7,
             'path' => [
                 'codejar' => 'assets/codejar.js',
@@ -334,6 +334,12 @@ class FieldHandler {
                 $info['comment'] = $cols[$fieldName]['Comment'] ?? '';
                 if (empty($info['def']) && !$info['flag']['noDefault'] && isset($cols[$fieldName]['Default'])) {
                     $info['default'] = $cols[$fieldName]['Default'];
+                }
+                if (in_array((int)$val->type, [7, 12], true) && empty($info['flag']['onUpdate'])) {
+                    $extra = (string)($cols[$fieldName]['Extra'] ?? '');
+                    if (stripos($extra, 'on update') !== false) {
+                        $info['flag']['onUpdate'] = 8192;
+                    }
                 }
             }
         }
@@ -717,10 +723,164 @@ class HtmlRenderer {
     private string $uid = '';
     /** @var array<string, array<int, array{value: string, label: string}>> */
     private array $fkOptionsCache = [];
+    /** @var array<string, array<string, string>> */
+    private array $fkLabelMap = [];
+    /** @var array<string, string> */
+    private array $fkModes = [];
+    /** @var array<string, string> */
+    private array $fkListKeys = [];
+    private bool $constraintsPrepared = false;
 
     public function __construct(ConfigHandler $config, Database $db) {
         $this->config = $config;
         $this->db = $db;
+    }
+
+    /**
+     * Detects common human-readable display column(s) on a referenced FK table.
+     */
+    private function detectDisplayExpression(string $refTable): string {
+        $cols = FieldHandler::getTableColumns($refTable, $this->db);
+        if (empty($cols)) {
+            return '';
+        }
+        $lowerMap = [];
+        foreach ($cols as $cName => $_meta) {
+            $lowerMap[strtolower((string)$cName)] = (string)$cName;
+        }
+        if (isset($lowerMap['nachname'], $lowerMap['vorname'])) {
+            return "CONCAT(COALESCE(`{$lowerMap['nachname']}`, ''), ', ', COALESCE(`{$lowerMap['vorname']}`, ''))";
+        }
+        $candidates = ['bezeichnung', 'name', 'titel', 'title', 'grund', 'beschreibung', 'label', 'user_login', 'display_name', 'kuerzel', 'code'];
+        foreach ($candidates as $cand) {
+            if (isset($lowerMap[$cand])) {
+                return "`{$lowerMap[$cand]}`";
+            }
+        }
+        return '';
+    }
+
+    /**
+     * Auto-discovers SQL foreign key constraints via INFORMATION_SCHEMA and configures FK modes.
+     */
+    private function addConstraints(string $table): void {
+        if ($table === '') {
+            return;
+        }
+        $fk = $this->config->getArray('foreignKey');
+        $escapedTable = $this->db->getMysqli()->real_escape_string($table);
+        $sql = "SELECT COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+                FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = '$escapedTable'
+                  AND REFERENCED_TABLE_NAME IS NOT NULL";
+        try {
+            $res = $this->db->query($sql);
+        } catch (\Throwable $e) {
+            return;
+        }
+        if (!$res) {
+            return;
+        }
+        $changed = false;
+        while ($row = $res->fetch_assoc()) {
+            $col = (string)($row['COLUMN_NAME'] ?? '');
+            $refTable = (string)($row['REFERENCED_TABLE_NAME'] ?? '');
+            $refCol = (string)($row['REFERENCED_COLUMN_NAME'] ?? '');
+            if ($col === '' || $refTable === '' || $refCol === '') {
+                continue;
+            }
+            $alreadyConfigured = isset($fk['input'][$col]) || isset($fk['suggestion'][$col]) || isset($fk['select'][$col]) || isset($fk['select2'][$col]);
+            if ($alreadyConfigured) {
+                continue;
+            }
+
+            $displayExpr = '';
+            if (!empty($fk['display'][$refTable]) && is_string($fk['display'][$refTable])) {
+                $displayExpr = $fk['display'][$refTable];
+            } else {
+                $displayExpr = $this->detectDisplayExpression($refTable);
+            }
+
+            $escapedRefTable = str_replace('`', '``', $refTable);
+            $escapedRefCol = str_replace('`', '``', $refCol);
+            if ($displayExpr !== '') {
+                $fkSql = "SELECT `$escapedRefCol`, $displayExpr FROM `$escapedRefTable` ORDER BY 2";
+            } else {
+                $fkSql = "SELECT `$escapedRefCol` FROM `$escapedRefTable` ORDER BY 1";
+            }
+
+            $fk['list'][$col] = $fkSql;
+            $fk['input'][$col] = $col;
+            $changed = true;
+        }
+        if ($changed) {
+            $this->config->set('foreignKey', $fk);
+        }
+    }
+
+    /**
+     * Resolves FK modes ('select' for <= 200 options, 'datalist' for > 200) before rendering filters/rows.
+     */
+    public function prepareForeignKeys(string $table = ''): void {
+        if ($this->constraintsPrepared) {
+            return;
+        }
+        $this->constraintsPrepared = true;
+
+        if ($table !== '') {
+            $this->addConstraints($table);
+        }
+
+        $fk = $this->config->getArray('foreignKey');
+        $explicitModes = is_array($fk['mode'] ?? null) ? $fk['mode'] : [];
+        $allCols = [];
+
+        foreach (['select2', 'select', 'input', 'suggestion'] as $group) {
+            if (!empty($fk[$group]) && is_array($fk[$group])) {
+                foreach ($fk[$group] as $colName => $listKey) {
+                    if (!isset($allCols[$colName])) {
+                        $allCols[$colName] = ['group' => $group, 'listKey' => (string)$listKey];
+                    }
+                }
+            }
+        }
+
+        if (empty($allCols)) {
+            return;
+        }
+
+        $changed = false;
+        foreach ($allCols as $colName => $meta) {
+            $listKey = $meta['listKey'];
+            $group = $meta['group'];
+            $options = $this->resolveForeignKeyOptions($listKey);
+
+            $explicit = isset($explicitModes[$colName]) ? (string)$explicitModes[$colName] : '';
+            if (in_array($explicit, ['select', 'select2', 'datalist', 'input', 'suggestion'], true)) {
+                $mode = $explicit;
+            } elseif ($group === 'select2' || $group === 'select' || $group === 'suggestion') {
+                $mode = $group;
+            } else {
+                $mode = (count($options) <= 200) ? 'select' : 'datalist';
+            }
+
+            $this->fkModes[$colName] = $mode;
+            $this->fkListKeys[$colName] = $listKey;
+            $fk['_mode'][$colName] = $mode;
+
+            if ($mode === 'select' && !isset($fk['select'][$colName])) {
+                $fk['select'][$colName] = $listKey;
+                $changed = true;
+            } elseif ($mode === 'datalist' && !isset($fk['input'][$colName]) && !isset($fk['suggestion'][$colName])) {
+                $fk['input'][$colName] = $listKey;
+                $changed = true;
+            }
+        }
+        $fk['_mode'] = $this->fkModes;
+        if ($changed || !empty($this->fkModes)) {
+            $this->config->set('foreignKey', $fk);
+        }
     }
 
     public function renderField(array $info, ?string $value, ?array $infos = null, ?array $row = null): string {
@@ -732,15 +892,19 @@ class HtmlRenderer {
         }
 
         $type = $info['type'];
+        $colName = $info['name'];
         $fk = $this->config->getArray('foreignKey');
+        $resolvedMode = $this->fkModes[$colName] ?? '';
 
-        if (isset($fk['select2'][$info['name']])) {
+        if ($resolvedMode !== '') {
+            return $this->mkSelect($info, $value, $resolvedMode);
+        } elseif (isset($fk['select2'][$colName])) {
             return $this->mkSelect($info, $value, 'select2');
-        } elseif (isset($fk['select'][$info['name']])) {
+        } elseif (isset($fk['select'][$colName])) {
             return $this->mkSelect($info, $value, 'select');
-        } elseif (isset($fk['input'][$info['name']])) {
+        } elseif (isset($fk['input'][$colName])) {
             return $this->mkSelect($info, $value, 'input');
-        } elseif (isset($fk['suggestion'][$info['name']])) {
+        } elseif (isset($fk['suggestion'][$colName])) {
             return $this->mkSelect($info, $value, 'suggestion');
         } elseif ($type == 1) {
             return $this->mkBool($info, $value);
@@ -834,7 +998,13 @@ class HtmlRenderer {
 
         // Foreign Key Select / Select2 Dropdown Filter
         $fkConfig = $this->config->getArray('foreignKey');
-        $fkSelectList = $fkConfig['select2'][$info['name']] ?? ($fkConfig['select'][$info['name']] ?? null);
+        $fkMode = $this->fkModes[$info['name']] ?? '';
+        $fkSelectList = null;
+        if ($fkMode === 'select2' || $fkMode === 'select') {
+            $fkSelectList = $this->fkListKeys[$info['name']] ?? ($fkConfig['select2'][$info['name']] ?? ($fkConfig['select'][$info['name']] ?? null));
+        } elseif ($fkMode === '') {
+            $fkSelectList = $fkConfig['select2'][$info['name']] ?? ($fkConfig['select'][$info['name']] ?? null);
+        }
         if ($fkSelectList !== null) {
             $options = $this->resolveForeignKeyOptions((string)$fkSelectList);
             $out = "<select $baseAttr title='" . Security::escapeAttr($info['name']) . "'><option value=''>Alle</option>";
@@ -847,9 +1017,9 @@ class HtmlRenderer {
             return $out;
         }
 
-        // Foreign Key Suggestion/Input Dropdown
-        if (isset($fkConfig['input'][$info['name']]) || isset($fkConfig['suggestion'][$info['name']])) {
-            $fkList = $fkConfig['input'][$info['name']] ?? $fkConfig['suggestion'][$info['name']];
+        // Foreign Key Suggestion/Input/Datalist Dropdown
+        if (in_array($fkMode, ['datalist', 'input', 'suggestion'], true) || isset($fkConfig['input'][$info['name']]) || isset($fkConfig['suggestion'][$info['name']])) {
+            $fkList = $this->fkListKeys[$info['name']] ?? ($fkConfig['input'][$info['name']] ?? $fkConfig['suggestion'][$info['name']]);
             $placeholders = ['= Meier', '!~ Müller', '%GmbH%', '!= Leer'];
             $randomPlaceholder = $placeholders[array_rand($placeholders)];
             return "<div style='display:flex;'><input $baseAttr list='" . Security::escapeAttr($this->scopedDatalistId((string)$fkList)) . "' value='" . Security::escapeAttr($value) . "' placeholder='" . Security::escapeAttr($randomPlaceholder) . "' title='" . Security::escapeAttr($info['name']) . "'></div>";
@@ -912,18 +1082,26 @@ class HtmlRenderer {
         }
 
         $this->fkOptionsCache[$fkList] = $options;
+        $labelMap = [];
+        foreach ($options as $opt) {
+            if (!isset($labelMap[$opt['value']])) {
+                $labelMap[$opt['value']] = $opt['label'];
+            }
+        }
+        $this->fkLabelMap[$fkList] = $labelMap;
         return $options;
     }
 
     private function mkSelect(array $info, string $value, string $type = 'input'): string {
-        $fkList = (string)($this->config->getArray('foreignKey')[$type][$info['name']] ?? '');
+        $fk = $this->config->getArray('foreignKey');
+        $fkList = $this->fkListKeys[$info['name']] ?? (string)($fk[$type][$info['name']] ?? ($fk['input'][$info['name']] ?? ($fk['select'][$info['name']] ?? '')));
         $param = $this->config->getArray('param')[$info['name']] ?? '';
 
         if ($type === 'select' || $type === 'select2') {
             $options = $this->resolveForeignKeyOptions($fkList);
             $selectClass = $type === 'select2' ? 'comyli-fk-select2' : 'comyli-fk-select';
 
-            $out = "<div class='td'><select name='" . Security::escapeAttr($info['name']) . "' class='" . Security::escapeAttr($selectClass) . "'";
+            $out = "<div class='td'><select name='" . Security::escapeAttr($info['name']) . "' size='1' class='" . Security::escapeAttr($selectClass) . "'";
             if ($param) {
                 $out .= " $param";
             }
@@ -945,8 +1123,15 @@ class HtmlRenderer {
         } else {
             $out = "<div class='td'><input name='" . Security::escapeAttr($info['name']) . "' list='" . Security::escapeAttr($this->scopedDatalistId($fkList)) . "' value='" . Security::escapeAttr($value) . "'";
             if ($param) $out .= " $param";
-            if ($type == 'input') $out .= " data-strict='true'";
+            if ($type === 'input' || $type === 'datalist') $out .= " data-strict='true'";
             $out .= " />";
+            if ($value !== '') {
+                $this->resolveForeignKeyOptions($fkList);
+                $label = $this->fkLabelMap[$fkList][$value] ?? '';
+                if ($label !== '' && $label !== $value) {
+                    $out .= " <span class='selectInfo'>(" . Security::escapeHtml($label) . ")</span>";
+                }
+            }
         }
 
         if ($info['flag']['primary'] ?? false) {
@@ -1077,6 +1262,67 @@ class HtmlRenderer {
         return "<div class='$classes'><textarea class='$textareaClasses' name='" . Security::escapeAttr($info['name']) . "'>" . Security::escapeHtml($value) . "</textarea></div>";
     }
 
+    /**
+     * Checks if a string matches a configured [FS_FILE] marker or known relative upload path prefix.
+     */
+    private function isFileLinkValue(string $value): bool {
+        if ($value === '') {
+            return false;
+        }
+        $fileCode = (string)($this->config->getArray('global')['fileCode'] ?? '[FS_FILE]');
+        if ($fileCode !== '' && str_starts_with($value, $fileCode)) {
+            return true;
+        }
+        $prefixes = array_unique(array_merge(
+            ['./files/', './dokumente/', './sprachzertifikate/', './personen-vermerke/'],
+            array_filter(array_values($this->config->getArray('localPath')), 'is_string')
+        ));
+        foreach ($prefixes as $prefix) {
+            if ($prefix !== '' && str_starts_with($value, $prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Renders a clickable, XSS-safe link for file paths with optional [FS_FILE] prefix.
+     */
+    private function fsFileLink(string $rawValue, bool $showMissing = false): string {
+        $fileCode = (string)($this->config->getArray('global')['fileCode'] ?? '[FS_FILE]');
+        $path = ($fileCode !== '' && str_starts_with($rawValue, $fileCode))
+            ? substr($rawValue, strlen($fileCode))
+            : $rawValue;
+        $trimmed = trim($path);
+        if ($trimmed === '') {
+            return '';
+        }
+
+        $slashPos = strripos($trimmed, '/');
+        $fileName = ($slashPos !== false) ? substr($trimmed, $slashPos + 1) : $trimmed;
+        if ($fileName === '') {
+            $fileName = $trimmed;
+        }
+        $fileNameShort = (function_exists('mb_strlen') && mb_strlen($fileName, 'UTF-8') > 20)
+            ? mb_substr($fileName, 0, 17, 'UTF-8') . '...'
+            : ((strlen($fileName) > 20) ? substr($fileName, 0, 17) . '...' : $fileName);
+
+        $isSafeUrl = (bool)preg_match('/^(https?:\/\/|\.\/|\/(?!\/))/i', $trimmed)
+            && !preg_match('/^\s*(javascript|vbscript|data):/i', $trimmed);
+
+        if ($showMissing && !file_exists($trimmed)) {
+            if ($isSafeUrl) {
+                return "<a class='red comyli-file-link' href='" . Security::escapeAttr($trimmed) . "' title='" . Security::escapeAttr($fileName) . "' target='_blank' rel='noopener noreferrer'>fehlt!</a>";
+            }
+            return "<span class='red'>" . Security::escapeHtml($fileNameShort ?: 'fehlt!') . "</span>";
+        }
+
+        if ($isSafeUrl) {
+            return "<a class='comyli-file-link' href='" . Security::escapeAttr($trimmed) . "' title='" . Security::escapeAttr($fileName) . "' target='_blank' rel='noopener noreferrer'>" . Security::escapeHtml($fileNameShort) . "</a>";
+        }
+        return "<span title='" . Security::escapeAttr($fileName) . "'>" . Security::escapeHtml($fileNameShort) . "</span>";
+    }
+
     private function mkText(array $info, string $value): string {
         if ($value === '' && isset($this->config->getArray('value')[$info['name']])) {
             $value = $this->config->getArray('value')[$info['name']];
@@ -1089,6 +1335,9 @@ class HtmlRenderer {
         if ($pattern) $out .= " pattern='" . Security::escapeAttr($pattern) . "' title='Format: " . Security::escapeAttr($pattern) . "'";
         if ($param) $out .= " $param";
         $out .= " />";
+        if ($this->isFileLinkValue($value)) {
+            $out .= ' ' . $this->fsFileLink($value);
+        }
         if ($info['flag']['primary'] ?? false) {
             $out .= "<input type='hidden' name='prim" . Security::escapeAttr($info['name']) . "' value='" . Security::escapeAttr($value) . "' />";
         }
@@ -1139,28 +1388,8 @@ class HtmlRenderer {
         if ($param) $out .= " $param";
         $out .= " />";
 
-        $fileCode = $this->config->getArray('global')['fileCode'] ?? '[FS_FILE]';
-
-        if (str_starts_with($value, $fileCode)) {
-            $path = substr($value, strlen($fileCode));
-            $slashPos = strripos($path, '/');
-            $fileName = ($slashPos !== false) ? substr($path, $slashPos + 1) : $path;
-            $fileNameShort = (strlen($fileName) > 12) ? substr($fileName, 0, 10) . "..." : $fileName;
-
-            $isSafeUrl = (bool)preg_match('/^(https?:\/\/|\/(?!\/))/i', trim($path)) && !preg_match('/^\s*(javascript|vbscript|data):/i', $path);
-            if (file_exists($path)) {
-                if ($isSafeUrl) {
-                    $out .= "<a href='" . Security::escapeAttr($path) . "' target='_blank' rel='noopener noreferrer'>" . Security::escapeHtml($fileNameShort) . "</a>";
-                } else {
-                    $out .= "<span>" . Security::escapeHtml($fileNameShort) . "</span>";
-                }
-            } else {
-                if ($isSafeUrl) {
-                    $out .= "<a class='red' href='" . Security::escapeAttr($path) . "' target='_blank' rel='noopener noreferrer'>fehlt!</a>";
-                } else {
-                    $out .= "<span class='red'>" . Security::escapeHtml($fileNameShort ?: 'fehlt!') . "</span>";
-                }
-            }
+        if ($this->isFileLinkValue($value)) {
+            $out .= ' ' . $this->fsFileLink($value, true);
         } elseif ($value !== '') {
             $out .= "<span><i>Bild-Blob vorhanden</i></span>";
         }
@@ -1169,17 +1398,29 @@ class HtmlRenderer {
     }
 
     private function renderDatalists(): void {
-        if ($this->config->get('edit') && $this->config->get('foreignKey')) {
+        if ($this->config->get('foreignKey')) {
             $fk = $this->config->getArray('foreignKey');
-            $datalistKeys = array_merge(
-                array_values($fk['input'] ?? []),
-                array_values($fk['suggestion'] ?? [])
-            );
+            $datalistKeys = [];
+            foreach ($this->fkModes as $colName => $mode) {
+                if (in_array($mode, ['datalist', 'input', 'suggestion'], true) && isset($this->fkListKeys[$colName])) {
+                    $datalistKeys[] = $this->fkListKeys[$colName];
+                }
+            }
+            if (empty($this->fkModes)) {
+                $datalistKeys = array_merge(
+                    array_values($fk['input'] ?? []),
+                    array_values($fk['suggestion'] ?? [])
+                );
+            }
+            $datalistKeys = array_values(array_unique($datalistKeys));
+            if (empty($datalistKeys)) {
+                return;
+            }
             $datalistLookup = array_flip($datalistKeys);
 
             if (isset($fk['list']) && is_array($fk['list'])) {
                 foreach ($fk['list'] as $id => $qryOrArray) {
-                    if (!empty($datalistLookup) && !isset($datalistLookup[$id])) {
+                    if (!isset($datalistLookup[$id])) {
                         continue;
                     }
                     $options = $this->resolveForeignKeyOptions((string)$id);
@@ -1200,6 +1441,7 @@ class HtmlRenderer {
         $this->uid = function_exists('wp_unique_id') ? wp_unique_id('comyli_') : ('comyli_' . $instanceCounter);
         $fspId = 'fsp_' . $this->uid;
 
+        $this->prepareForeignKeys($qryName === '' ? $table : '');
         $this->renderDatalists();
 
         $orderKey = Security::base64urlEncode('order');
@@ -1480,7 +1722,9 @@ class HtmlRenderer {
             if (!$this->isColVisible($visTbl, $field['name'])) continue;
 
             $val = $row[$i] ?? '';
-            $readonly = !empty($this->config->getArray('readonly')[$field['name']]) || in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung', 'lastChangedUser'], true);
+            $readonly = !empty($this->config->getArray('readonly')[$field['name']])
+                || !empty($field['flag']['onUpdate'])
+                || in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung', 'lastChangedUser'], true);
             $valueH = isset($this->config->getArray('valueH')[$field['name']]);
             $isPrimary = !empty($field['flag']['primary']);
             $isAuto = !empty($field['flag']['autoincr']);
@@ -1492,7 +1736,23 @@ class HtmlRenderer {
                 $forcedVal = $this->config->getArray('valueH')[$field['name']];
                 $cellHtml = "<div class='td'><input type='hidden' name='" . Security::escapeAttr($field['name']) . "' value='" . Security::escapeAttr((string)$forcedVal) . "'>" . Security::escapeHtml((string)$val) . "</div>";
             } else {
-                $cellHtml = "<div class='td'>" . Security::escapeHtml((string)$val) . "</div>";
+                $fkMode = $this->fkModes[$field['name']] ?? '';
+                $fkListKey = $this->fkListKeys[$field['name']] ?? '';
+                if ($fkMode !== '' && $fkListKey !== '' && (string)$val !== '') {
+                    $this->resolveForeignKeyOptions($fkListKey);
+                    $fkLabel = $this->fkLabelMap[$fkListKey][(string)$val] ?? '';
+                    if ($fkMode === 'select' || $fkMode === 'select2') {
+                        $display = $fkLabel !== '' ? $fkLabel : (string)$val;
+                        $cellHtml = "<div class='td'>" . Security::escapeHtml($display) . "</div>";
+                    } else {
+                        $infoHtml = ($fkLabel !== '' && $fkLabel !== (string)$val) ? " <span class='selectInfo'>(" . Security::escapeHtml($fkLabel) . ")</span>" : '';
+                        $cellHtml = "<div class='td'>" . Security::escapeHtml((string)$val) . $infoHtml . "</div>";
+                    }
+                } elseif ($this->isFileLinkValue((string)$val)) {
+                    $cellHtml = "<div class='td'>" . $this->fsFileLink((string)$val) . "</div>";
+                } else {
+                    $cellHtml = "<div class='td'>" . Security::escapeHtml((string)$val) . "</div>";
+                }
             }
 
             if (function_exists('apply_filters')) {
@@ -1535,7 +1795,9 @@ class HtmlRenderer {
             $visTbl = $activeTable !== '' ? $activeTable : (string)($field['table'] ?? '');
             if (!$this->isColVisible($visTbl, $field['name'])) continue;
 
-            $readonly = !empty($this->config->getArray('readonly')[$field['name']]) || in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung', 'lastChangedUser'], true);
+            $readonly = !empty($this->config->getArray('readonly')[$field['name']])
+                || !empty($field['flag']['onUpdate'])
+                || in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung', 'lastChangedUser'], true);
             $valueH = isset($this->config->getArray('valueH')[$field['name']]);
             $isAuto = !empty($field['flag']['autoincr']);
 
@@ -1714,7 +1976,7 @@ class ActionHandler {
             }
 
             $isVisible = $visChecker->isColVisible($table, $name);
-            $isReadonly = !empty($readonlyMap[$name]);
+            $isReadonly = !empty($readonlyMap[$name]) || !empty($field['flag']['onUpdate']);
             $isPrimary = !empty($field['flag']['primary']);
             $isAuto = !empty($field['flag']['autoincr']);
 
@@ -1722,6 +1984,10 @@ class ActionHandler {
             $hasDynOverride = ($btnSubmit === '[Hinzuf]') && array_key_exists($name, $resolvedDynamicOverrides);
             $hasStaticOverride = ($btnSubmit === '[Hinzuf]') && array_key_exists($name, $postOverrideMap);
             $hasInsertDefault = ($btnSubmit === '[Hinzuf]') && array_key_exists($name, $valuePMap);
+
+            if (!empty($field['flag']['onUpdate']) && !$hasValueH && !$hasDynOverride && !$hasStaticOverride) {
+                continue;
+            }
 
             $val = null;
             if ($btnSubmit === '[Hinzuf]') {
@@ -1733,6 +1999,9 @@ class ActionHandler {
                     $val = $valueHMap[$name];
                 } elseif ($hasInsertDefault && (!isset($postData[$name]) || $postData[$name] === '' || $isReadonly || !$isVisible)) {
                     $val = $valuePMap[$name];
+                    if ($val === '{now}') {
+                        $val = function_exists('current_time') ? current_time('mysql') : date('Y-m-d H:i:s');
+                    }
                 } elseif (isset($postData[$name]) && $isVisible && !$isReadonly && (!$isAuto || $primaryEdit)) {
                     $val = $postData[$name];
                 } else {
@@ -1754,6 +2023,10 @@ class ActionHandler {
             }
 
             $colType = (int)($field['type'] ?? 0);
+            $decSep = (string)($this->config->getArray('format')['decimalSeparator'] ?? '.');
+            if ($decSep !== '' && $decSep !== '.' && is_string($val) && $val !== '' && in_array($colType, [4, 5, 246], true)) {
+                $val = str_replace($decSep, '.', $val);
+            }
             if ($val === '' && ($field['flag']['notNull'] ?? 0) != 0 && in_array($colType, [1, 2, 3, 4, 5, 8, 9, 16, 246], true)) {
                 $val = '0';
             }
@@ -2220,6 +2493,7 @@ class App {
         $clientRows = json_decode($clientRowsJson, true) ?: [];
 
         $htmlRenderer = new HtmlRenderer($this->config, $this->db);
+        $htmlRenderer->prepareForeignKeys($table);
         $editMode = (bool)$this->config->get('edit');
 
         $pkIndexes = [];
