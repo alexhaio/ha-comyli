@@ -544,8 +544,8 @@ class Blocks {
             return '<div class="comyli-notice"><p>Keine freigegebenen Abfragen oder Berichte für Ihr Benutzerkonto verfügbar.</p></div>';
         }
 
-        $activeQuery = isset($_GET['comyli_run_qry']) ? sanitize_text_field((string)wp_unslash($_GET['comyli_run_qry'])) : '';
-        $activeList = isset($_GET['comyli_list']) ? sanitize_text_field((string)wp_unslash($_GET['comyli_list'])) : '';
+        $activeQuery = sanitize_text_field(Config::scalar_input($_GET, 'comyli_run_qry'));
+        $activeList = sanitize_text_field(Config::scalar_input($_GET, 'comyli_list'));
         $isActiveHere = ($activeQuery !== '' && ($activeList === '' || $activeList === $listId));
 
         ob_start();

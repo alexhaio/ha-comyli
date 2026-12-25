@@ -18,6 +18,16 @@ class QueryManager {
 
     private Config $config;
 
+    /** @var array<string, \WP_Post|null> */
+    private static array $queryPostCache = [];
+
+    /**
+     * Clears per-request query lookup cache after saves or imports.
+     */
+    public static function clear_cache(): void {
+        self::$queryPostCache = [];
+    }
+
     public function __construct(Config $config) {
         $this->config = $config;
     }
@@ -76,7 +86,7 @@ class QueryManager {
         register_taxonomy_for_object_type('category', self::POST_TYPE);
     }
 
-    public function enqueueEditorAssets($hook): void {
+    public function enqueueEditorAssets(string $hook): void {
         global $post_type;
         if ($post_type === self::POST_TYPE) {
             $url = $this->config->plugin['url'];
@@ -292,7 +302,7 @@ class QueryManager {
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only status notice after redirect
         if (isset($_GET['comyli_archived'])) {
             // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-            $msg = isset($_GET['comyli_msg']) ? sanitize_text_field(wp_unslash((string)$_GET['comyli_msg'])) : '';
+            $msg = sanitize_text_field(Config::scalar_input($_GET, 'comyli_msg'));
             // phpcs:ignore WordPress.Security.NonceVerification.Recommended
             if ($_GET['comyli_archived'] === '1') {
                 echo '<div class="notice notice-success is-dismissible" style="margin:10px 0;"><p>' . esc_html($msg ?: 'Abfrage erfolgreich ausgeführt und archiviert.') . '</p></div>';
@@ -611,7 +621,7 @@ class QueryManager {
         if (defined('DOING_AUTOSAVE') && DOING_AUTOSAVE) {
             return;
         }
-        $queryNonce = isset($_POST['comyli_query_nonce']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_query_nonce'])) : '';
+        $queryNonce = sanitize_text_field(Config::scalar_input($_POST, 'comyli_query_nonce'));
         if ($queryNonce === '' || !wp_verify_nonce($queryNonce, 'comyli_save_query_meta')) {
             return;
         }
@@ -620,9 +630,9 @@ class QueryManager {
         }
 
         // Save SQL in post_content if not already persisted by filterPostData
-        if (isset($_POST['comyli_sql_code'])) {
+        if (isset($_POST['comyli_sql_code']) && is_scalar($_POST['comyli_sql_code'])) {
             // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- raw SQL must preserve <, >, quotes
-            $sql = (string)wp_unslash($_POST['comyli_sql_code']);
+            $sql = Config::scalar_input($_POST, 'comyli_sql_code');
             $currentPost = get_post($post_id);
             if ($currentPost && $currentPost->post_content !== $sql) {
                 global $wpdb;
@@ -636,58 +646,41 @@ class QueryManager {
         }
 
         // Meta fields
-        $cap = isset($_POST['comyli_capability']) ? trim(sanitize_text_field(wp_unslash((string)$_POST['comyli_capability']))) : '';
+        $cap = trim(sanitize_text_field(Config::scalar_input($_POST, 'comyli_capability')));
         if ($cap === '') {
             delete_post_meta($post_id, self::META_CAPABILITY);
         } else {
-            update_post_meta($post_id, self::META_CAPABILITY, $cap);
+            update_post_meta($post_id, self::META_CAPABILITY, wp_slash($cap));
         }
         if (isset($_POST['comyli_description'])) {
-            update_post_meta($post_id, self::META_DESCRIPTION, sanitize_text_field(wp_unslash((string)$_POST['comyli_description'])));
+            update_post_meta($post_id, self::META_DESCRIPTION, wp_slash(sanitize_text_field(Config::scalar_input($_POST, 'comyli_description'))));
         }
         if (isset($_POST['comyli_category'])) {
-            update_post_meta($post_id, self::META_CATEGORY, sanitize_text_field(wp_unslash((string)$_POST['comyli_category'])));
+            update_post_meta($post_id, self::META_CATEGORY, wp_slash(sanitize_text_field(Config::scalar_input($_POST, 'comyli_category'))));
         }
 
         if (isset($_POST['comyli_query_custom_css'])) {
-            $rawCss = (string)wp_unslash($_POST['comyli_query_custom_css']);
-            do {
-                $prevCss = $rawCss;
-                $rawCss = (string)preg_replace('/<\/?\s*style\b[^>]*>/i', '', $rawCss);
-            } while ($rawCss !== $prevCss);
-            update_post_meta($post_id, self::META_CUSTOM_CSS, wp_slash(trim($rawCss)));
+            $rawCss = Config::strip_tag_wrapper(Config::scalar_input($_POST, 'comyli_query_custom_css'), 'style');
+            update_post_meta($post_id, self::META_CUSTOM_CSS, wp_slash($rawCss));
         }
 
         if (isset($_POST['comyli_query_custom_js']) && current_user_can('unfiltered_html')) {
-            $rawJs = (string)wp_unslash($_POST['comyli_query_custom_js']);
-            do {
-                $prevJs = $rawJs;
-                $rawJs = (string)preg_replace('/<\/?\s*script\b[^>]*>/i', '', $rawJs);
-            } while ($rawJs !== $prevJs);
-            update_post_meta($post_id, self::META_CUSTOM_JS, wp_slash(trim($rawJs)));
+            $rawJs = Config::strip_tag_wrapper(Config::scalar_input($_POST, 'comyli_query_custom_js'), 'script');
+            update_post_meta($post_id, self::META_CUSTOM_JS, wp_slash($rawJs));
         }
         
         // Associated table / external DB
-        $tableId = intval($_POST['comyli_table_id'] ?? 0);
+        $tableId = absint(Config::scalar_input($_POST, 'comyli_table_id', '0'));
         update_post_meta($post_id, self::META_TABLE_ID, $tableId);
 
         // Schedule interval
         if (isset($_POST['comyli_schedule_interval'])) {
-            $newInterval = sanitize_key($_POST['comyli_schedule_interval']);
-            $oldInterval = get_post_meta($post_id, QueryScheduler::META_INTERVAL, true);
-            update_post_meta($post_id, QueryScheduler::META_INTERVAL, $newInterval);
-
-            if ($newInterval !== 'none' && ($newInterval !== $oldInterval || !get_post_meta($post_id, QueryScheduler::META_NEXT_RUN, true))) {
-                $base = time();
-                switch ($newInterval) {
-                    case 'daily':   $next = $base + DAY_IN_SECONDS; break;
-                    case 'weekly':  $next = $base + (7 * DAY_IN_SECONDS); break;
-                    case 'monthly': $next = $base + (30 * DAY_IN_SECONDS); break;
-                    default:        $next = 0; break;
-                }
-                update_post_meta($post_id, QueryScheduler::META_NEXT_RUN, $next);
-            }
+            $newInterval = sanitize_key(Config::scalar_input($_POST, 'comyli_schedule_interval', 'none'));
+            QueryScheduler::sync_schedule_meta($post_id, $newInterval, true);
         }
+
+        self::clear_cache();
+        wp_cache_delete('ha_comyli_query_counts', 'ha_comyli');
     }
 
     /**
@@ -835,11 +828,11 @@ class QueryManager {
      * Intercept post save to write SQL code into post_content prior to revision creation.
      */
     public function filterPostData(array $data, array $postarr): array {
-        if (($data['post_type'] ?? '') === self::POST_TYPE && isset($_POST['comyli_sql_code'])) {
-            $queryNonce = isset($_POST['comyli_query_nonce']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_query_nonce'])) : '';
+        if (($data['post_type'] ?? '') === self::POST_TYPE && isset($_POST['comyli_sql_code']) && is_scalar($_POST['comyli_sql_code'])) {
+            $queryNonce = sanitize_text_field(Config::scalar_input($_POST, 'comyli_query_nonce'));
             if ($queryNonce !== '' && wp_verify_nonce($queryNonce, 'comyli_save_query_meta')) {
                 // wp_insert_post() expects slashed data and applies wp_unslash() internally
-                $data['post_content'] = wp_slash(wp_unslash($_POST['comyli_sql_code']));
+                $data['post_content'] = wp_slash(Config::scalar_input($_POST, 'comyli_sql_code'));
             }
         }
         return $data;
@@ -848,7 +841,7 @@ class QueryManager {
     /**
      * Customize field labels on the revision diff screen.
      */
-    public function filterRevisionFields(array $fields, $post): array {
+    public function filterRevisionFields(array $fields, mixed $post): array {
         $postType = is_array($post) ? ($post['post_type'] ?? '') : ($post->post_type ?? '');
         if ($postType === self::POST_TYPE) {
             $fields['post_title'] = 'Abfragetitel';
@@ -913,14 +906,19 @@ class QueryManager {
             return null;
         }
 
-        $allowedStatuses = (function_exists('current_user_can') && current_user_can('edit_posts'))
-            ? ['publish', 'draft']
-            : 'publish';
+        $canEdit = function_exists('current_user_can') && current_user_can('edit_posts');
+        $cacheKey = ($canEdit ? 'ed:' : 'pub:') . ($tableId ?? 0) . ':' . strtolower($clean);
+        if (array_key_exists($cacheKey, self::$queryPostCache)) {
+            return self::$queryPostCache[$cacheKey];
+        }
+
+        $allowedStatuses = $canEdit ? ['publish', 'draft'] : 'publish';
         
         // 1. By ID if numeric
         if (is_numeric($clean)) {
             $p = get_post((int)$clean);
             if ($p && $p->post_type === self::POST_TYPE && self::canResolvePostStatus($p)) {
+                self::$queryPostCache[$cacheKey] = $p;
                 return $p;
             }
         }
@@ -936,6 +934,7 @@ class QueryManager {
             ]);
             foreach ($tablePosts as $tp) {
                 if (($tp->post_name === sanitize_title($clean) || strcasecmp($tp->post_title, $clean) === 0) && self::canResolvePostStatus($tp)) {
+                    self::$queryPostCache[$cacheKey] = $tp;
                     return $tp;
                 }
             }
@@ -949,19 +948,23 @@ class QueryManager {
             'post_status'    => $allowedStatuses,
         ]);
         if (!empty($posts) && self::canResolvePostStatus($posts[0])) {
+            self::$queryPostCache[$cacheKey] = $posts[0];
             return $posts[0];
         }
 
-        // 3b. By underscore / dash variation
+        // 3b. By underscore / dash variation (skip redundant query when unchanged)
         $altName = str_contains($clean, '_') ? str_replace('_', '-', $clean) : str_replace('-', '_', $clean);
-        $posts = get_posts([
-            'post_type'      => self::POST_TYPE,
-            'name'           => sanitize_title($altName),
-            'posts_per_page' => 1,
-            'post_status'    => $allowedStatuses,
-        ]);
-        if (!empty($posts) && self::canResolvePostStatus($posts[0])) {
-            return $posts[0];
+        if ($altName !== $clean) {
+            $posts = get_posts([
+                'post_type'      => self::POST_TYPE,
+                'name'           => sanitize_title($altName),
+                'posts_per_page' => 1,
+                'post_status'    => $allowedStatuses,
+            ]);
+            if (!empty($posts) && self::canResolvePostStatus($posts[0])) {
+                self::$queryPostCache[$cacheKey] = $posts[0];
+                return $posts[0];
+            }
         }
 
         // 4. By exact title
@@ -972,9 +975,11 @@ class QueryManager {
             'post_status'    => $allowedStatuses,
         ]);
         if (!empty($posts) && self::canResolvePostStatus($posts[0])) {
+            self::$queryPostCache[$cacheKey] = $posts[0];
             return $posts[0];
         }
 
+        self::$queryPostCache[$cacheKey] = null;
         return null;
     }
 }

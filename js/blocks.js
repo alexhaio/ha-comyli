@@ -17,16 +17,33 @@
         document.querySelectorAll('canvas.comyli-chart-canvas[data-chart-config]').forEach(function (canvas) {
             if (canvas.dataset.comyliChartDone === '1') return;
             try {
-                var cfg = JSON.parse(canvas.dataset.chartConfig || '{}');
+                const cfg = JSON.parse(canvas.dataset.chartConfig || '{}');
                 canvas.dataset.comyliChartDone = '1';
                 new window.Chart(canvas, cfg);
             } catch (err) {}
         });
     }
 
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initEditorCharts);
+    } else {
+        initEditorCharts();
+    }
+
     if (typeof MutationObserver !== 'undefined' && document.body) {
-        new MutationObserver(function () {
-            initEditorCharts();
+        let chartRafPending = false;
+        new MutationObserver(function (mutations) {
+            if (chartRafPending) return;
+            const hasAdded = mutations.some(function (m) {
+                return m.addedNodes && m.addedNodes.length > 0;
+            });
+            if (!hasAdded) return;
+            chartRafPending = true;
+            const schedule = window.requestAnimationFrame || function (cb) { return window.setTimeout(cb, 16); };
+            schedule(function () {
+                chartRafPending = false;
+                initEditorCharts();
+            });
         }).observe(document.body, { childList: true, subtree: true });
     }
 

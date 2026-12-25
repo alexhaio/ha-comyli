@@ -484,7 +484,7 @@ class ConfigResolver {
             if ($u && !empty($u->ID)) {
                 $first = get_user_meta($u->ID, 'first_name', true);
                 $last  = get_user_meta($u->ID, 'last_name', true);
-                $fullName = trim("$last, $first");
+                $fullName = implode(', ', array_filter([trim((string)$last), trim((string)$first)], static fn(string $p): bool => $p !== ''));
                 if (empty($fullName)) {
                     $fullName = $u->display_name ?: $u->user_login;
                 }
@@ -493,7 +493,7 @@ class ConfigResolver {
         }
 
         // Year letter token: {year_letter:2024} -> calculates A-Z cyclically from base year
-        $str = preg_replace_callback('/\{year_letter:(\d{4})\}/', function ($m) use ($localYear) {
+        $str = (string)preg_replace_callback('/\{year_letter:(\d{4})\}/', static function (array $m) use ($localYear): string {
             $baseYear = (int)$m[1];
             $currentYear = (int)$localYear;
             return chr(ord('A') + ((($currentYear - $baseYear) % 26) + 26) % 26);
@@ -502,7 +502,7 @@ class ConfigResolver {
         $isSqlTemplate = (bool)preg_match('/^\{sql(?:_pad(\d+))?:(SELECT\s+.+)\}$/is', trim($str));
 
         // Reference other evaluated columns: {column:Px} (SQL-escaped only inside {sql:...} queries)
-        $str = preg_replace_callback('/\{column:([a-zA-Z0-9_]+)\}/', function ($m) use ($context, $mysqli, $isSqlTemplate) {
+        $str = (string)preg_replace_callback('/\{column:([a-zA-Z0-9_]+)\}/', static function (array $m) use ($context, $mysqli, $isSqlTemplate): string {
             $col = $m[1];
             $val = (string)($context['columns'][$col] ?? '');
             if (!$isSqlTemplate) {
@@ -515,7 +515,7 @@ class ConfigResolver {
         }, $str);
 
         // SQL resolution: {sql:SELECT ...} or {sql_pad4:SELECT ...} (supports combined prefixes)
-        $str = (string)preg_replace_callback('/\{sql(?:_pad(\d+))?:(SELECT\s+[^\}]+)\}/is', function ($sqlMatches) use ($mysqli) {
+        $str = (string)preg_replace_callback('/\{sql(?:_pad(\d+))?:(SELECT\s+[^\}]+)\}/is', static function (array $sqlMatches) use ($mysqli): string {
             $padLen = !empty($sqlMatches[1]) ? (int)$sqlMatches[1] : 0;
             $query = trim($sqlMatches[2]);
 

@@ -59,6 +59,9 @@ class QueryScheduler {
     }
 
     public function ensureCronScheduled(): void {
+        if ((!is_admin() && (!function_exists('wp_doing_cron') || !wp_doing_cron()))) {
+            return;
+        }
         if (!wp_next_scheduled(self::CRON_HOOK)) {
             wp_schedule_event(time(), 'hourly', self::CRON_HOOK);
         }
@@ -125,19 +128,47 @@ class QueryScheduler {
     }
 
     /**
-     * Calculates timestamp for the next run.
+     * Computes the next scheduled run timestamp for a given interval.
      */
-    public function calculateNextRunTime(string $interval, int $baseTime): int {
+    public static function compute_next_run(string $interval, ?int $baseTime = null): int {
+        $base = $baseTime ?? time();
         switch ($interval) {
             case 'daily':
-                return $baseTime + DAY_IN_SECONDS;
+                return $base + DAY_IN_SECONDS;
             case 'weekly':
-                return $baseTime + (7 * DAY_IN_SECONDS);
+                return $base + (7 * DAY_IN_SECONDS);
             case 'monthly':
-                return $baseTime + (30 * DAY_IN_SECONDS);
+                return $base + (30 * DAY_IN_SECONDS);
             default:
                 return 0;
         }
+    }
+
+    /**
+     * Persists the schedule interval meta and keeps META_NEXT_RUN in sync (clears stale values for 'none').
+     */
+    public static function sync_schedule_meta(int $postId, string $newInterval, bool $resetOnChange = false): void {
+        if (!in_array($newInterval, ['none', 'daily', 'weekly', 'monthly'], true)) {
+            $newInterval = 'none';
+        }
+        $oldInterval = (string)get_post_meta($postId, self::META_INTERVAL, true);
+        update_post_meta($postId, self::META_INTERVAL, $newInterval);
+
+        if ($newInterval === 'none') {
+            delete_post_meta($postId, self::META_NEXT_RUN);
+            return;
+        }
+
+        if (!get_post_meta($postId, self::META_NEXT_RUN, true) || ($resetOnChange && $newInterval !== $oldInterval)) {
+            update_post_meta($postId, self::META_NEXT_RUN, self::compute_next_run($newInterval));
+        }
+    }
+
+    /**
+     * Calculates timestamp for the next run.
+     */
+    public function calculateNextRunTime(string $interval, int $baseTime): int {
+        return self::compute_next_run($interval, $baseTime);
     }
 
     /**
@@ -205,12 +236,19 @@ class QueryScheduler {
 
         // Setup storage directory
         $uploadDir = wp_upload_dir();
-        $baseDir = rtrim($uploadDir['basedir'], '/\\') . '/ha-comyli-archives/' . $queryId . '/';
+        $parentDir = rtrim($uploadDir['basedir'], '/\\') . '/ha-comyli-archives/';
+        $baseDir = $parentDir . $queryId . '/';
 
-        if (!file_exists($baseDir)) {
-            wp_mkdir_p($baseDir);
-            @file_put_contents($baseDir . 'index.php', '<?php // Silence is golden.');
-            @file_put_contents($baseDir . '.htaccess', "Order Deny,Allow\nDeny from all\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>");
+        foreach ([$parentDir, $baseDir] as $dir) {
+            if (!file_exists($dir)) {
+                wp_mkdir_p($dir);
+            }
+            if (!file_exists($dir . 'index.php')) {
+                @file_put_contents($dir . 'index.php', '<?php // Silence is golden.');
+            }
+            if (!file_exists($dir . '.htaccess')) {
+                @file_put_contents($dir . '.htaccess', "Order Deny,Allow\nDeny from all\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>");
+            }
         }
 
         $nameParts = [];
@@ -313,11 +351,11 @@ class QueryScheduler {
      * Handles manual execution & archiving trigger from backend.
      */
     public function handleManualRunArchive(): void {
-        $queryId = isset($_REQUEST['query_id']) ? absint(wp_unslash($_REQUEST['query_id'])) : 0;
+        $queryId = absint(Config::scalar_input($_REQUEST, 'query_id', '0'));
         check_admin_referer('comyli_manual_archive_' . $queryId);
 
         if (!current_user_can('edit_post', $queryId)) {
-            wp_die('Keine Berechtigung.');
+            wp_die('Keine Berechtigung.', '', ['response' => 403]);
         }
 
         $result = $this->archiveQuery($queryId);
@@ -338,22 +376,22 @@ class QueryScheduler {
      */
     public function handleDownloadArchive(): void {
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified via check_admin_referer below
-        $queryId   = isset($_GET['query_id']) ? absint(wp_unslash($_GET['query_id'])) : 0;
+        $queryId   = absint(Config::scalar_input($_GET, 'query_id', '0'));
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified via check_admin_referer below
-        $archiveId = isset($_GET['archive_id']) ? sanitize_text_field(wp_unslash($_GET['archive_id'])) : '';
+        $archiveId = sanitize_text_field(Config::scalar_input($_GET, 'archive_id'));
 
         if (!$queryId || empty($archiveId)) {
-            wp_die('Ungültige Anfrage.');
+            wp_die('Ungültige Anfrage.', '', ['response' => 400]);
         }
 
         check_admin_referer('comyli_download_archive_' . $queryId);
 
         $post = get_post($queryId);
         if (!$post || $post->post_type !== QueryManager::POST_TYPE) {
-            wp_die('Abfrage nicht gefunden.');
+            wp_die('Abfrage nicht gefunden.', '', ['response' => 404]);
         }
         if ($post->post_status !== 'publish' && !current_user_can('edit_post', $post->ID)) {
-            wp_die('Keine Berechtigung zum Herunterladen dieses Abfrage-Archivs.');
+            wp_die('Keine Berechtigung zum Herunterladen dieses Abfrage-Archivs.', '', ['response' => 403]);
         }
 
         // Direct capability check against the loaded query post
@@ -362,7 +400,7 @@ class QueryScheduler {
             || empty($requiredCap)
             || current_user_can($requiredCap);
         if (!$hasAccess) {
-            wp_die('Keine Berechtigung zum Herunterladen dieses Abfrage-Archivs.');
+            wp_die('Keine Berechtigung zum Herunterladen dieses Abfrage-Archivs.', '', ['response' => 403]);
         }
 
         $archives = get_post_meta($queryId, self::META_ARCHIVES, true);
@@ -408,12 +446,12 @@ class QueryScheduler {
      * Deletes an archive file and removes its entry from post metadata.
      */
     public function handleDeleteArchive(): void {
-        $queryId   = isset($_REQUEST['query_id']) ? absint(wp_unslash($_REQUEST['query_id'])) : 0;
-        $archiveId = isset($_REQUEST['archive_id']) ? sanitize_text_field(wp_unslash($_REQUEST['archive_id'])) : '';
+        $queryId   = absint(Config::scalar_input($_REQUEST, 'query_id', '0'));
+        $archiveId = sanitize_text_field(Config::scalar_input($_REQUEST, 'archive_id'));
         check_admin_referer('comyli_delete_archive_' . $queryId);
 
         if (!current_user_can('edit_post', $queryId)) {
-            wp_die('Keine Berechtigung.');
+            wp_die('Keine Berechtigung.', '', ['response' => 403]);
         }
 
         $archives = get_post_meta($queryId, self::META_ARCHIVES, true);

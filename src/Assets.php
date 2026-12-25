@@ -17,12 +17,15 @@ class Assets {
     }
 
     private static function getVersion(?Config $config = null): string {
-        $version = defined('HA_COMYLI_VERSION') ? HA_COMYLI_VERSION : '3.6.3';
+        if (defined('HA_COMYLI_VERSION') && HA_COMYLI_VERSION !== '') {
+            return (string)HA_COMYLI_VERSION;
+        }
+        $version = '3.8.1';
         $path = $config ? $config->plugin['path'] : dirname(__DIR__);
         if (function_exists('get_file_data') && file_exists($path . '/ha-comyli.php')) {
             $pluginData = get_file_data($path . '/ha-comyli.php', ['Version' => 'Version']);
             if (!empty($pluginData['Version'])) {
-                $version = $pluginData['Version'];
+                $version = (string)$pluginData['Version'];
             }
         }
         return $version;

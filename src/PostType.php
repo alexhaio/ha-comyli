@@ -50,7 +50,7 @@ class PostType {
         });
     }
 
-    public function enqueueAdminScripts($hook): void {
+    public function enqueueAdminScripts(string $hook): void {
         global $post_type;
         if ($post_type === $this->config->plugin['type']) {
             $url = plugin_dir_url(__DIR__);
@@ -368,7 +368,7 @@ class PostType {
         if (defined('DOING_AUTOSAVE') && DOING_AUTOSAVE) {
             return;
         }
-        $metaNonce = isset($_POST['comyli_meta_nonce']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_meta_nonce'])) : '';
+        $metaNonce = sanitize_text_field(Config::scalar_input($_POST, 'comyli_meta_nonce'));
         if ($metaNonce === '' || !wp_verify_nonce($metaNonce, 'comyli_save_meta')) {
             return;
         }
@@ -379,9 +379,9 @@ class PostType {
         // Preserve existing password unless explicitly changed or cleared
         if (!empty($_POST['comyli_dbpass_clear'])) {
             $dbpass = '';
-        } elseif (isset($_POST['comyli_dbpass']) && wp_unslash($_POST['comyli_dbpass']) !== '') {
+        } elseif (isset($_POST['comyli_dbpass']) && is_scalar($_POST['comyli_dbpass']) && wp_unslash((string)$_POST['comyli_dbpass']) !== '') {
             // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- password may contain special characters
-            $dbpass = (string)wp_unslash($_POST['comyli_dbpass']);
+            $dbpass = (string)wp_unslash((string)$_POST['comyli_dbpass']);
         } else {
             $dbpass = (string)get_post_meta($post_id, '_comyli_dbpass', true);
             if ($dbpass === '') {
@@ -395,16 +395,16 @@ class PostType {
             }
         }
 
-        $rawLimit = isset($_POST['comyli_limit']) ? trim((string)wp_unslash($_POST['comyli_limit'])) : '';
+        $rawLimit = trim(Config::scalar_input($_POST, 'comyli_limit'));
         $limit = ($rawLimit === '') ? 100 : max(1, absint($rawLimit));
 
         $data = [
             'use_wp_db'       => isset($_POST['comyli_use_wp_db']) ? 1 : 0,
-            'db'              => isset($_POST['comyli_db']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_db'])) : '',
-            'dbuser'          => isset($_POST['comyli_dbuser']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_dbuser'])) : '',
+            'db'              => sanitize_text_field(Config::scalar_input($_POST, 'comyli_db')),
+            'dbuser'          => sanitize_text_field(Config::scalar_input($_POST, 'comyli_dbuser')),
             'dbpass'          => $dbpass,
-            'dbserver'        => isset($_POST['comyli_dbserver']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_dbserver'])) : '',
-            'tables'          => isset($_POST['comyli_tables']) ? sanitize_text_field(wp_unslash((string)$_POST['comyli_tables'])) : '',
+            'dbserver'        => sanitize_text_field(Config::scalar_input($_POST, 'comyli_dbserver')),
+            'tables'          => sanitize_text_field(Config::scalar_input($_POST, 'comyli_tables')),
             'limit'           => $limit,
             'edit'            => isset($_POST['comyli_edit']) ? 1 : 0,
             'primaryEdit'     => isset($_POST['comyli_primaryEdit']) ? 1 : 0,
@@ -412,31 +412,21 @@ class PostType {
             'listTables'      => isset($_POST['comyli_listTables']) ? 1 : 0,
             'csvExport'       => isset($_POST['comyli_csvExport']) ? 1 : 0,
             'showTypes'       => isset($_POST['comyli_showTypes']) ? 1 : 0,
-            'capability_view' => isset($_POST['comyli_capability_view']) ? trim(sanitize_text_field(wp_unslash((string)$_POST['comyli_capability_view']))) : '',
-            'capability_edit' => isset($_POST['comyli_capability_edit']) ? trim(sanitize_text_field(wp_unslash((string)$_POST['comyli_capability_edit']))) : '',
+            'capability_view' => trim(sanitize_text_field(Config::scalar_input($_POST, 'comyli_capability_view'))),
+            'capability_edit' => trim(sanitize_text_field(Config::scalar_input($_POST, 'comyli_capability_edit'))),
         ];
 
-        $stripTagWrapper = static function (string $input, string $tag): string {
-            $pattern = '/<\/?\s*' . $tag . '\b[^>]*>/i';
-            do {
-                $prev = $input;
-                $input = (string)preg_replace($pattern, '', $input);
-            } while ($input !== $prev);
-            return trim($input);
-        };
-
-        $rawCss = isset($_POST['comyli_custom_css']) ? (string)wp_unslash($_POST['comyli_custom_css']) : '';
-        $data['custom_css'] = $stripTagWrapper($rawCss, 'style');
+        $rawCss = Config::scalar_input($_POST, 'comyli_custom_css');
+        $data['custom_css'] = Config::strip_tag_wrapper($rawCss, 'style');
 
         if (current_user_can('unfiltered_html')) {
-            $rawJs = isset($_POST['comyli_custom_js']) ? (string)wp_unslash($_POST['comyli_custom_js']) : '';
-            $data['custom_js'] = $stripTagWrapper($rawJs, 'script');
+            $rawJs = Config::scalar_input($_POST, 'comyli_custom_js');
+            $data['custom_js'] = Config::strip_tag_wrapper($rawJs, 'script');
         } else {
             $data['custom_js'] = (string)get_post_meta($post_id, '_comyli_custom_js', true);
         }
 
-        $rawAdvanced = isset($_POST['comyli_advanced_config']) ? wp_unslash($_POST['comyli_advanced_config']) : '';
-        $trimmedAdvanced = trim((string)$rawAdvanced);
+        $trimmedAdvanced = trim(Config::scalar_input($_POST, 'comyli_advanced_config'));
         $data['advanced_config'] = $trimmedAdvanced;
 
         $tKey = 'comyli_json_error_' . $post_id . '_' . get_current_user_id();
@@ -465,6 +455,7 @@ class PostType {
             'post_content' => wp_slash(serialize($postContentData))
         ]);
         add_action('save_post_' . $this->config->plugin['type'], [$this, 'savePost']);
+        ConnectionManager::clear_cache();
     }
 
     /**
@@ -691,7 +682,7 @@ class PostType {
         <?php
     }
 
-    public function setCustomColumns($columns) {
+    public function setCustomColumns(array $columns): array {
         $new_columns = [];
         foreach ($columns as $key => $value) {
             $new_columns[$key] = $value;
@@ -704,7 +695,7 @@ class PostType {
         return $new_columns;
     }
 
-    public function renderCustomColumn($column, $post_id) {
+    public function renderCustomColumn(string $column, int $post_id): void {
         if ($column === 'comyli_db') {
             $cfg = ConnectionManager::resolve_table_config($post_id);
             $dbServer = (string)($cfg['dbserver'] ?? '');

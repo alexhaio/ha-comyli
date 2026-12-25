@@ -41,6 +41,14 @@ class Permissions {
             }
 
             // Deny if the query exists only as an unpublished draft and user cannot edit it
+            if (is_numeric($cleanName)) {
+                $numericPost = get_post((int)$cleanName);
+                if ($numericPost instanceof \WP_Post && $numericPost->post_type === QueryManager::POST_TYPE && in_array($numericPost->post_status, ['draft', 'pending', 'private', 'trash'], true)) {
+                    if (!current_user_can('edit_post', $numericPost->ID)) {
+                        return false;
+                    }
+                }
+            }
             $draftCheck = get_posts([
                 'post_type'      => QueryManager::POST_TYPE,
                 'name'           => sanitize_title($cleanName),
@@ -62,7 +70,7 @@ class Permissions {
      * Checks if current user can view a given table.
      *
      * Configured `comyli` tables without an explicit `_comyli_capability_view` are accessible
-     * to all users (including guests). Unconfigured raw table names fall back to `'read'`.
+     * to all users (including guests). Unconfigured raw table names fall back to `'manage_options'`.
      *
      * @param string   $tableName Table name.
      * @param int|null $tableId   Optional CoMyLi table post ID.

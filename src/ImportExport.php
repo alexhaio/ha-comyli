@@ -189,6 +189,8 @@ class ImportExport {
         }
 
         $tableSlugMap = $this->mapTableSlugsToIds();
+        $existingTables = $this->mapPostsBySlug($this->config->plugin['type']);
+        $existingQueries = $this->mapPostsBySlug(QueryManager::POST_TYPE);
 
         // Pass 1: import table definitions so query table_slug links resolve immediately.
         if ($includeTables && !empty($payload['tables'])) {
@@ -201,7 +203,7 @@ class ImportExport {
                     );
                     continue;
                 }
-                $this->importTableEntry($entry, $mode, $dryRun, $allowJs, $tableSlugMap, $report);
+                $this->importTableEntry($entry, $mode, $dryRun, $allowJs, $tableSlugMap, $existingTables, $report);
             }
         }
 
@@ -216,12 +218,14 @@ class ImportExport {
                     );
                     continue;
                 }
-                $this->importQueryEntry($entry, $mode, $dryRun, $allowJs, $tableSlugMap, $report);
+                $this->importQueryEntry($entry, $mode, $dryRun, $allowJs, $tableSlugMap, $existingQueries, $report);
             }
         }
 
         if (!$dryRun) {
             ConnectionManager::clear_cache();
+            QueryManager::clear_cache();
+            wp_cache_delete('ha_comyli_query_counts', 'ha_comyli');
         }
 
         $report['ok'] = empty($report['errors']);
@@ -238,7 +242,7 @@ class ImportExport {
         $includeTables  = !empty($_POST['include_tables']);
         $includeQueries = !empty($_POST['include_queries']);
         $includeDrafts  = !empty($_POST['include_drafts']);
-        $slugPrefix     = isset($_POST['slug_prefix']) ? sanitize_text_field(wp_unslash((string)$_POST['slug_prefix'])) : '';
+        $slugPrefix     = sanitize_text_field(Config::scalar_input($_POST, 'slug_prefix'));
         // phpcs:enable WordPress.Security.NonceVerification.Missing
 
         $payload = $this->buildExportPayload([
@@ -292,7 +296,7 @@ class ImportExport {
 
         if (trim($rawJson) === '' && isset($_POST['comyli_import_json'])) {
             // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- raw JSON validated via json_decode below
-            $rawJson = (string)wp_unslash($_POST['comyli_import_json']);
+            $rawJson = Config::scalar_input($_POST, 'comyli_import_json');
             if (strlen($rawJson) > self::MAX_IMPORT_BYTES) {
                 $this->storeNoticeAndRedirect([
                     'ok'     => false,
@@ -301,7 +305,7 @@ class ImportExport {
             }
         }
 
-        $mode   = (isset($_POST['import_mode']) && sanitize_key((string)wp_unslash($_POST['import_mode'])) === 'create_only') ? 'create_only' : 'upsert';
+        $mode   = (sanitize_key(Config::scalar_input($_POST, 'import_mode')) === 'create_only') ? 'create_only' : 'upsert';
         $dryRun = !empty($_POST['dry_run']);
         // phpcs:enable WordPress.Security.NonceVerification.Missing
 
@@ -437,17 +441,7 @@ wp comyli import comyli-seed.json --mode=upsert</pre>
      * @return array<string, mixed>
      */
     private function exportTablePost(\WP_Post $post): array {
-        $data = [];
-        $unserialized = maybe_unserialize($post->post_content);
-        if (is_array($unserialized)) {
-            $data = $unserialized;
-        }
-        $meta = get_post_meta($post->ID);
-        foreach ($meta as $key => $values) {
-            if (str_starts_with($key, '_comyli_')) {
-                $data[substr($key, 8)] = maybe_unserialize($values[0]);
-            }
-        }
+        $data = ConnectionManager::load_table_post_data($post);
 
         $config = [];
         foreach (self::TABLE_EXPORT_KEYS as $key) {
@@ -516,11 +510,12 @@ wp comyli import comyli-seed.json --mode=upsert</pre>
     }
 
     /**
-     * @param array<string, mixed> $entry
-     * @param array<string, int>   $tableSlugMap
-     * @param array<string, mixed> $report
+     * @param array<string, mixed>    $entry
+     * @param array<string, int>      $tableSlugMap
+     * @param array<string, \WP_Post> $existingTables
+     * @param array<string, mixed>    $report
      */
-    private function importTableEntry(array $entry, string $mode, bool $dryRun, bool $allowJs, array &$tableSlugMap, array &$report): void {
+    private function importTableEntry(array $entry, string $mode, bool $dryRun, bool $allowJs, array &$tableSlugMap, array &$existingTables, array &$report): void {
         $slug  = sanitize_title((string)($entry['slug'] ?? ''));
         $title = sanitize_text_field((string)($entry['title'] ?? ''));
         if ($slug === '' || $title === '') {
@@ -562,7 +557,7 @@ wp comyli import comyli-seed.json --mode=upsert</pre>
             }
         }
 
-        $existing = $this->findPostBySlug($this->config->plugin['type'], $slug);
+        $existing = $existingTables[$slug] ?? null;
         if ($existing !== null) {
             $tableSlugMap[$slug] = (int)$existing->ID;
             if ($mode === 'create_only') {
@@ -574,6 +569,10 @@ wp comyli import comyli-seed.json --mode=upsert</pre>
 
         $action = $existing !== null ? 'updated' : 'created';
         if ($dryRun) {
+            if ($existing === null) {
+                // Virtual sentinel so Pass 2 recognizes tables that would be created in Pass 1
+                $tableSlugMap[$slug] = -1;
+            }
             $report['tables'][$action]++;
             $report['tables']['items'][] = ['slug' => $slug, 'action' => 'would_' . $action];
             return;
@@ -612,12 +611,13 @@ wp comyli import comyli-seed.json --mode=upsert</pre>
         $data['dbuser']          = sanitize_text_field((string)($cfgIn['dbuser'] ?? ''));
         $data['dbserver']        = sanitize_text_field((string)($cfgIn['dbserver'] ?? ''));
         $data['tables']          = sanitize_text_field((string)($cfgIn['tables'] ?? ''));
-        $data['limit']           = max(1, absint($cfgIn['limit'] ?? 100));
+        $rawLimit                = trim((string)($cfgIn['limit'] ?? ''));
+        $data['limit']           = ($rawLimit === '') ? 100 : max(1, absint($rawLimit));
         $data['capability_view'] = trim(sanitize_text_field((string)($cfgIn['capability_view'] ?? '')));
         $data['capability_edit'] = trim(sanitize_text_field((string)($cfgIn['capability_edit'] ?? '')));
-        $data['custom_css']      = $this->stripTagWrapper((string)($cfgIn['custom_css'] ?? ''), 'style');
+        $data['custom_css']      = Config::strip_tag_wrapper((string)($cfgIn['custom_css'] ?? ''), 'style');
         $data['custom_js']       = $allowJs
-            ? $this->stripTagWrapper((string)($cfgIn['custom_js'] ?? ''), 'script')
+            ? Config::strip_tag_wrapper((string)($cfgIn['custom_js'] ?? ''), 'script')
             : ($existing !== null ? (string)get_post_meta($postId, '_comyli_custom_js', true) : '');
         $data['advanced_config'] = $advString;
 
@@ -638,16 +638,21 @@ wp comyli import comyli-seed.json --mode=upsert</pre>
         clean_post_cache($postId);
 
         $tableSlugMap[$slug] = $postId;
+        $savedPost = get_post($postId);
+        if ($savedPost instanceof \WP_Post) {
+            $existingTables[$slug] = $savedPost;
+        }
         $report['tables'][$action]++;
         $report['tables']['items'][] = ['slug' => $slug, 'action' => $action, 'id' => $postId];
     }
 
     /**
-     * @param array<string, mixed> $entry
-     * @param array<string, int>   $tableSlugMap
-     * @param array<string, mixed> $report
+     * @param array<string, mixed>    $entry
+     * @param array<string, int>      $tableSlugMap
+     * @param array<string, \WP_Post> $existingQueries
+     * @param array<string, mixed>    $report
      */
-    private function importQueryEntry(array $entry, string $mode, bool $dryRun, bool $allowJs, array $tableSlugMap, array &$report): void {
+    private function importQueryEntry(array $entry, string $mode, bool $dryRun, bool $allowJs, array $tableSlugMap, array &$existingQueries, array &$report): void {
         $slug  = sanitize_title((string)($entry['slug'] ?? ''));
         $title = sanitize_text_field((string)($entry['title'] ?? ''));
         if ($slug === '' || $title === '') {
@@ -677,7 +682,7 @@ wp comyli import comyli-seed.json --mode=upsert</pre>
             $interval = 'none';
         }
 
-        $existing = $this->findPostBySlug(QueryManager::POST_TYPE, $slug);
+        $existing = $existingQueries[$slug] ?? null;
         if ($existing !== null && $mode === 'create_only') {
             $report['queries']['skipped']++;
             $report['queries']['items'][] = ['slug' => $slug, 'action' => 'skipped'];
@@ -736,9 +741,9 @@ wp comyli import comyli-seed.json --mode=upsert</pre>
         update_post_meta($postId, QueryManager::META_DESCRIPTION, wp_slash(sanitize_text_field((string)($entry['description'] ?? ''))));
         update_post_meta($postId, QueryManager::META_CATEGORY, wp_slash(sanitize_text_field((string)($entry['legacy_category'] ?? ''))));
         update_post_meta($postId, QueryManager::META_TABLE_ID, $tableId);
-        update_post_meta($postId, QueryManager::META_CUSTOM_CSS, wp_slash($this->stripTagWrapper((string)($entry['custom_css'] ?? ''), 'style')));
+        update_post_meta($postId, QueryManager::META_CUSTOM_CSS, wp_slash(Config::strip_tag_wrapper((string)($entry['custom_css'] ?? ''), 'style')));
         if ($allowJs) {
-            update_post_meta($postId, QueryManager::META_CUSTOM_JS, wp_slash($this->stripTagWrapper((string)($entry['custom_js'] ?? ''), 'script')));
+            update_post_meta($postId, QueryManager::META_CUSTOM_JS, wp_slash(Config::strip_tag_wrapper((string)($entry['custom_js'] ?? ''), 'script')));
         }
 
         if (isset($entry['categories']) && is_array($entry['categories'])) {
@@ -765,16 +770,12 @@ wp comyli import comyli-seed.json --mode=upsert</pre>
             wp_set_post_categories($postId, $termIds, false);
         }
 
-        update_post_meta($postId, QueryScheduler::META_INTERVAL, $interval);
-        if ($interval !== 'none' && !get_post_meta($postId, QueryScheduler::META_NEXT_RUN, true)) {
-            $delta = match ($interval) {
-                'daily'   => DAY_IN_SECONDS,
-                'weekly'  => 7 * DAY_IN_SECONDS,
-                'monthly' => 30 * DAY_IN_SECONDS,
-            };
-            update_post_meta($postId, QueryScheduler::META_NEXT_RUN, time() + $delta);
-        }
+        QueryScheduler::sync_schedule_meta($postId, $interval, false);
 
+        $savedQuery = get_post($postId);
+        if ($savedQuery instanceof \WP_Post) {
+            $existingQueries[$slug] = $savedQuery;
+        }
         $report['queries'][$action]++;
         $report['queries']['items'][] = ['slug' => $slug, 'action' => $action, 'id' => $postId];
     }
@@ -845,30 +846,31 @@ wp comyli import comyli-seed.json --mode=upsert</pre>
         return 'comyli_import_result_' . get_current_user_id();
     }
 
-    private function findPostBySlug(string $postType, string $slug): ?\WP_Post {
+    /**
+     * @return array<string, \WP_Post>
+     */
+    private function mapPostsBySlug(string $postType): array {
+        $map   = [];
         $posts = get_posts([
             'post_type'      => $postType,
-            'name'           => $slug,
             'post_status'    => ['publish', 'draft', 'pending', 'private'],
-            'posts_per_page' => 1,
+            'posts_per_page' => -1,
         ]);
-        return (!empty($posts) && $posts[0] instanceof \WP_Post) ? $posts[0] : null;
+        foreach ($posts as $post) {
+            if ($post instanceof \WP_Post) {
+                $map[(string)$post->post_name] = $post;
+            }
+        }
+        return $map;
     }
 
     /**
      * @return array<int, string>
      */
     private function mapTableIdsToSlugs(): array {
-        $map   = [];
-        $posts = get_posts([
-            'post_type'      => $this->config->plugin['type'],
-            'post_status'    => ['publish', 'draft', 'pending', 'private'],
-            'posts_per_page' => -1,
-        ]);
-        foreach ($posts as $post) {
-            if ($post instanceof \WP_Post) {
-                $map[(int)$post->ID] = (string)$post->post_name;
-            }
+        $map = [];
+        foreach ($this->mapPostsBySlug($this->config->plugin['type']) as $slug => $post) {
+            $map[(int)$post->ID] = $slug;
         }
         return $map;
     }
@@ -877,18 +879,7 @@ wp comyli import comyli-seed.json --mode=upsert</pre>
      * @return array<string, int>
      */
     private function mapTableSlugsToIds(): array {
-        $map   = [];
-        $posts = get_posts([
-            'post_type'      => $this->config->plugin['type'],
-            'post_status'    => ['publish', 'draft', 'pending', 'private'],
-            'posts_per_page' => -1,
-        ]);
-        foreach ($posts as $post) {
-            if ($post instanceof \WP_Post) {
-                $map[(string)$post->post_name] = (int)$post->ID;
-            }
-        }
-        return $map;
+        return array_flip($this->mapTableIdsToSlugs());
     }
 
     /**
@@ -923,14 +914,5 @@ wp comyli import comyli-seed.json --mode=upsert</pre>
             return false;
         }
         return true;
-    }
-
-    private function stripTagWrapper(string $input, string $tag): string {
-        $pattern = '/<\/?\s*' . $tag . '\b[^>]*>/i';
-        do {
-            $prev  = $input;
-            $input = (string)preg_replace($pattern, '', $input);
-        } while ($input !== $prev);
-        return trim($input);
     }
 }

@@ -183,7 +183,7 @@ class Shortcode {
             $isCsv = isset($_GET['Y3N2']) && $_GET['Y3N2'] === '1';
             $isImg = isset($_GET['aW1n']) && $_GET['aW1n'] === '1';
             if ($isCsv || $isImg) {
-                $ctxToken = isset($_GET['comyli_ctx']) ? (string)wp_unslash($_GET['comyli_ctx']) : '';
+                $ctxToken = Config::scalar_input($_GET, 'comyli_ctx');
                 if ($ctxToken !== '') {
                     $ctx = self::verifyContext($ctxToken);
                     if ($ctx === null) {
@@ -403,7 +403,7 @@ class Shortcode {
         $config['path']['jquery']      = "";
 
         $config['prevent_auto_run'] = true;
-        $config['unslash'] = static function($value) {
+        $config['unslash'] = static function(mixed $value): mixed {
             return function_exists('wp_unslash') ? \wp_unslash($value) : stripslashes_deep($value);
         };
         $config['csrf_generator'] = static function(): string {

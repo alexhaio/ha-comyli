@@ -62,11 +62,23 @@ class Security {
         return (string)base64_decode(strtr($data, '-_', '+/') . str_repeat('=', $padLen));
     }
 
-    public static function unslash($value) {
+    public static function unslash(mixed $value): mixed {
         if (self::$config && $cb = self::$config->get('unslash')) {
             return $cb($value);
         }
         return $value;
+    }
+
+    /**
+     * Iteratively removes opening and closing HTML wrapper tags (e.g. style, script) and trims the result.
+     */
+    public static function stripTagWrapper(string $input, string $tag): string {
+        $pattern = '/<\/?\s*' . $tag . '\b[^>]*>/i';
+        do {
+            $prev = $input;
+            $input = (string)preg_replace($pattern, '', $input);
+        } while ($input !== $prev);
+        return trim($input);
     }
 
     /**
@@ -119,7 +131,7 @@ class Database {
      * @param array $params The parameters to bind
      * @return \mysqli_result|bool|int Returns result for SELECT, affected_rows for INSERT/UPDATE/DELETE, or false on failure
      */
-    public function executePrepared(string $sql, array $params = []) {
+    public function executePrepared(string $sql, array $params = []): \mysqli_result|int|bool {
         try {
             $stmt = $this->mysqli->prepare($sql);
             if (!$stmt) {
@@ -182,7 +194,7 @@ class ConfigHandler {
 
     public function __construct(array $override = []) {
         $defaults = [
-            'version' => 30800,
+            'version' => 30802,
             'sqlLogDuration' => 60 * 60 * 24 * 7,
             'path' => [
                 'codejar' => 'assets/codejar.js',
@@ -237,11 +249,11 @@ class ConfigHandler {
         $this->config = array_replace_recursive($defaults, $override);
     }
 
-    public function get(string $key, $default = null) {
+    public function get(string $key, mixed $default = null): mixed {
         return $this->config[$key] ?? $default;
     }
 
-    public function set(string $key, $value): void {
+    public function set(string $key, mixed $value): void {
         $this->config[$key] = $value;
     }
 
@@ -274,7 +286,41 @@ class ConfigHandler {
 // -----------------------------------------------------------------------------
 
 class FieldHandler {
+    public const LAST_CHANGED_COLUMNS = ['lastChanged', 'lstChanged', 'letzte_aenderung'];
+
     private static array $tableColumnsCache = [];
+
+    /**
+     * Retrieves ENUM option values and nullability using cached column metadata.
+     *
+     * @return array{options: array<int, string>, nullable: bool}
+     */
+    public static function getEnumDefinition(string $table, string $field, Database $db): array {
+        $finfoType = '';
+        $nullable = false;
+        if ($table !== '') {
+            $cols = self::getTableColumns($table, $db);
+            if (isset($cols[$field])) {
+                $finfoType = (string)($cols[$field]['Type'] ?? '');
+                $nullable = (($cols[$field]['Null'] ?? '') === 'YES');
+            } else {
+                $escapedTable = $db->getMysqli()->real_escape_string($table);
+                $escapedField = $db->getMysqli()->real_escape_string($field);
+                $res = $db->query("SHOW COLUMNS FROM `$escapedTable` WHERE Field = '$escapedField'");
+                if ($res && ($finfo = $res->fetch_object())) {
+                    $finfoType = (string)($finfo->Type ?? '');
+                    $nullable = (($finfo->Null ?? '') === 'YES');
+                }
+            }
+        }
+
+        $options = [];
+        if ($finfoType !== '' && preg_match_all("/'((?:''|[^'])*)'/", $finfoType, $matches)) {
+            $options = array_map(static fn(string $v): string => str_replace("''", "'", $v), $matches[1]);
+        }
+
+        return ['options' => $options, 'nullable' => $nullable];
+    }
 
     /**
      * Retrieves full column information (including comments, defaults, types) for a table.
@@ -350,7 +396,7 @@ class FieldHandler {
     /**
      * Safely escapes a parameter value for inclusion in SQL while preserving leading-zero identifiers.
      */
-    public static function escapeSqlLiteral($value, ConfigHandler $config): string {
+    public static function escapeSqlLiteral(mixed $value, ConfigHandler $config): string {
         if ($value === null) {
             return 'NULL';
         }
@@ -951,38 +997,17 @@ class HtmlRenderer {
 
         // Enum Dropdown
         if (!empty($info['flag']['enum']) || $type == 254) {
-            $table = !empty($info['table']) ? $info['table'] : '';
-            $field = $info['name'];
-            $finfoType = '';
-            if (!empty($table)) {
-                $cols = FieldHandler::getTableColumns($table, $this->db);
-                if (isset($cols[$field])) {
-                    $finfoType = $cols[$field]['Type'] ?? '';
+            $table = !empty($info['table']) ? (string)$info['table'] : '';
+            $enumDef = FieldHandler::getEnumDefinition($table, (string)$info['name'], $this->db);
+            if (!empty($enumDef['options'])) {
+                $out = "<select $baseAttr>";
+                $out .= "<option value=''></option>";
+                foreach ($enumDef['options'] as $p) {
+                    $sel = ($p === $value) ? " selected" : "";
+                    $out .= "<option value='" . Security::escapeAttr($p) . "'$sel>" . Security::escapeHtml($p) . "</option>";
                 }
-            }
-            if (empty($finfoType) && !empty($table)) {
-                $escapedTable = $this->db->getMysqli()->real_escape_string($table);
-                $escapedField = $this->db->getMysqli()->real_escape_string($field);
-                $res = $this->db->query("SHOW COLUMNS FROM `$escapedTable` WHERE Field = '$escapedField'");
-                if ($res && $finfo = $res->fetch_object()) {
-                    $finfoType = $finfo->Type ?? '';
-                }
-            }
-            if (!empty($finfoType)) {
-                $parts = [];
-                if (preg_match_all("/'((?:''|[^'])*)'/", $finfoType, $matches)) {
-                    $parts = array_map(function($v) { return str_replace("''", "'", $v); }, $matches[1]);
-                }
-                if (!empty($parts)) {
-                    $out = "<select $baseAttr>";
-                    $out .= "<option value=''></option>";
-                    foreach ($parts as $p) {
-                        $sel = ($p === $value) ? " selected" : "";
-                        $out .= "<option value='" . Security::escapeAttr($p) . "'$sel>" . Security::escapeHtml($p) . "</option>";
-                    }
-                    $out .= "</select>";
-                    return $out;
-                }
+                $out .= "</select>";
+                return $out;
             }
         }
 
@@ -1092,6 +1117,13 @@ class HtmlRenderer {
         return $options;
     }
 
+    private function renderPrimaryHidden(array $info, string $value): string {
+        if (empty($info['flag']['primary'])) {
+            return '';
+        }
+        return "<input type='hidden' name='prim" . Security::escapeAttr($info['name']) . "' value='" . Security::escapeAttr($value) . "' />";
+    }
+
     private function mkSelect(array $info, string $value, string $type = 'input'): string {
         $fk = $this->config->getArray('foreignKey');
         $fkList = $this->fkListKeys[$info['name']] ?? (string)($fk[$type][$info['name']] ?? ($fk['input'][$info['name']] ?? ($fk['select'][$info['name']] ?? '')));
@@ -1134,10 +1166,7 @@ class HtmlRenderer {
             }
         }
 
-        if ($info['flag']['primary'] ?? false) {
-            $out .= "<input type='hidden' name='prim" . Security::escapeAttr($info['name']) . "' value='" . Security::escapeAttr($value) . "' />";
-        }
-        $out .= "</div>";
+        $out .= $this->renderPrimaryHidden($info, $value) . "</div>";
         return $out;
     }
 
@@ -1161,11 +1190,7 @@ class HtmlRenderer {
         $out .= "<input type='checkbox' name='" . Security::escapeAttr($info['name']) . "' value='1'";
         if ($param) $out .= " $param";
         if ($value === '1') $out .= " checked";
-        $out .= " />";
-        if ($info['flag']['primary'] ?? false) {
-            $out .= "<input type='hidden' name='prim" . Security::escapeAttr($info['name']) . "' value='" . Security::escapeAttr($value) . "' />";
-        }
-        $out .= "</div>";
+        $out .= " />" . $this->renderPrimaryHidden($info, $value) . "</div>";
         return $out;
     }
 
@@ -1179,11 +1204,7 @@ class HtmlRenderer {
         if ($value !== '') $out .= " value='" . Security::escapeAttr($value) . "'";
         $out .= " step='1' type='number' size='" . Security::escapeAttr((string)($info['length'] ?? 0)) . "'";
         if ($param) $out .= " $param";
-        $out .= " />";
-        if ($info['flag']['primary'] ?? false) {
-            $out .= "<input type='hidden' name='prim" . Security::escapeAttr($info['name']) . "' value='" . Security::escapeAttr($value) . "' />";
-        }
-        $out .= "</div>";
+        $out .= " />" . $this->renderPrimaryHidden($info, $value) . "</div>";
         return $out;
     }
 
@@ -1197,11 +1218,7 @@ class HtmlRenderer {
         $out = "<div class='td'><input name='" . Security::escapeAttr($info['name']) . "' type='number' size='" . Security::escapeAttr((string)($info['length'] ?? 0)) . "'";
         if ($value !== '') $out .= " value='" . Security::escapeAttr($value) . "'";
         if ($param) $out .= " $param";
-        $out .= " step='" . Security::escapeAttr((string)$step) . "' />";
-        if ($info['flag']['primary'] ?? false) {
-            $out .= "<input type='hidden' name='prim" . Security::escapeAttr($info['name']) . "' value='" . Security::escapeAttr($value) . "' />";
-        }
-        $out .= "</div>";
+        $out .= " step='" . Security::escapeAttr((string)$step) . "' />" . $this->renderPrimaryHidden($info, $value) . "</div>";
         return $out;
     }
 
@@ -1212,11 +1229,7 @@ class HtmlRenderer {
         $out = "<div class='td'><input name='" . Security::escapeAttr($info['name']) . "' type='date'$iVal";
         if ($param) $out .= " $param";
         if ($info['flag']['primary'] ?? false) $out .= " required";
-        $out .= " />";
-        if ($info['flag']['primary'] ?? false) {
-            $out .= "<input type='hidden' name='prim" . Security::escapeAttr($info['name']) . "'$iVal />";
-        }
-        $out .= "</div>";
+        $out .= " />" . $this->renderPrimaryHidden($info, ($value !== '0000-00-00' ? $value : '')) . "</div>";
         return $out;
     }
 
@@ -1225,20 +1238,12 @@ class HtmlRenderer {
             $parsedTs = $value !== '' ? strtotime($value) : false;
             $ts = ($parsedTs !== false) ? $parsedTs : time();
             $now = function_exists('wp_date') ? wp_date('d.m.Y', $ts) : gmdate('d.m.Y', $ts);
-            $out = "<div class='td' name='" . Security::escapeAttr($info['name']) . "'>" . Security::escapeHtml($now);
-            if ($info['flag']['primary'] ?? false) {
-                $out .= "<input type='hidden' name='prim" . Security::escapeAttr($info['name']) . "' value='" . Security::escapeAttr($value) . "' />";
-            }
-            $out .= "</div>";
+            $out = "<div class='td' name='" . Security::escapeAttr($info['name']) . "'>" . Security::escapeHtml($now) . $this->renderPrimaryHidden($info, $value) . "</div>";
         } else {
             $param = $this->config->getArray('param')[$info['name']] ?? '';
             $out = "<div class='td'><input name='" . Security::escapeAttr($info['name']) . "' class='timestamp' type='datetime-local' step='1' value='" . Security::escapeAttr($value) . "'";
             if ($param) $out .= " $param";
-            $out .= " />";
-            if ($info['flag']['primary'] ?? false) {
-                $out .= "<input type='hidden' name='prim" . Security::escapeAttr($info['name']) . "' value='" . Security::escapeAttr($value) . "' />";
-            }
-            $out .= "</div>";
+            $out .= " />" . $this->renderPrimaryHidden($info, $value) . "</div>";
         }
         return $out;
     }
@@ -1338,44 +1343,25 @@ class HtmlRenderer {
         if ($this->isFileLinkValue($value)) {
             $out .= ' ' . $this->fsFileLink($value);
         }
-        if ($info['flag']['primary'] ?? false) {
-            $out .= "<input type='hidden' name='prim" . Security::escapeAttr($info['name']) . "' value='" . Security::escapeAttr($value) . "' />";
-        }
-        $out .= "</div>";
+        $out .= $this->renderPrimaryHidden($info, $value) . "</div>";
         return $out;
     }
 
     private function mkEnum(array $info, string $value): string {
-        $table = $this->db->getMysqli()->real_escape_string($info['table']);
-        $field = $this->db->getMysqli()->real_escape_string($info['name']);
-
-        $res = $this->db->query("SHOW COLUMNS FROM `$table` WHERE Field = '$field'");
-        $enumOpts = [];
-        $isNull = false;
-
-        if ($res && $finfo = $res->fetch_object()) {
-            if ($finfo->Null === 'YES') $isNull = true;
-            if (!empty($finfo->Type) && preg_match_all("/'((?:''|[^'])*)'/", $finfo->Type, $matches)) {
-                $enumOpts = array_map(function($v) { return str_replace("''", "'", $v); }, $matches[1]);
-            }
-        }
+        $enumDef = FieldHandler::getEnumDefinition((string)($info['table'] ?? ''), (string)$info['name'], $this->db);
 
         $param = $this->config->getArray('param')[$info['name']] ?? '';
         $out = "<div class='td'><select name='" . Security::escapeAttr($info['name']) . "' size='1'";
         if ($param) $out .= " $param";
         $out .= ">";
 
-        if ($isNull) {
+        if ($enumDef['nullable']) {
             $out .= "<option" . ($value === '' ? ' selected' : '') . "></option>";
         }
-        foreach ($enumOpts as $opt) {
+        foreach ($enumDef['options'] as $opt) {
             $out .= "<option" . ($value === $opt ? ' selected' : '') . " value='" . Security::escapeAttr($opt) . "'>" . Security::escapeHtml($opt) . "</option>";
         }
-        $out .= "</select>";
-        if ($info['flag']['primary'] ?? false) {
-            $out .= "<input type='hidden' name='prim" . Security::escapeAttr($info['name']) . "' value='" . Security::escapeAttr($value) . "' />";
-        }
-        $out .= "</div>";
+        $out .= "</select>" . $this->renderPrimaryHidden($info, $value) . "</div>";
         return $out;
     }
 
@@ -1528,7 +1514,7 @@ class HtmlRenderer {
         $hasLC = false;
         foreach ($fields as $field) {
             if (!empty($field['flag']['primary'])) $hasPK = true;
-            if (in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung'], true)) $hasLC = true;
+            if (in_array($field['name'], FieldHandler::LAST_CHANGED_COLUMNS, true)) $hasLC = true;
         }
         $showPages = (bool)$this->config->get('pages');
         $showMenu = $showPages || $this->config->get('edit') || $this->config->get('csvExport') || !empty($allColsMeta) || ($hasPK && $hasLC);
@@ -1695,7 +1681,7 @@ class HtmlRenderer {
                     $hiddenInputs .= "<input type='hidden' name='" . Security::escapeAttr($field['name']) . "' value='" . Security::escapeAttr((string)$val) . "'>";
                 }
             }
-            if (in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung'], true)) {
+            if (in_array($field['name'], FieldHandler::LAST_CHANGED_COLUMNS, true)) {
                 $hiddenInputs .= "<input type='hidden' name='" . Security::escapeAttr($field['name']) . "' value='" . Security::escapeAttr((string)$val) . "'>";
             }
         }
@@ -1724,7 +1710,7 @@ class HtmlRenderer {
             $val = $row[$i] ?? '';
             $readonly = !empty($this->config->getArray('readonly')[$field['name']])
                 || !empty($field['flag']['onUpdate'])
-                || in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung', 'lastChangedUser'], true);
+                || in_array($field['name'], array_merge(FieldHandler::LAST_CHANGED_COLUMNS, ['lastChangedUser']), true);
             $valueH = isset($this->config->getArray('valueH')[$field['name']]);
             $isPrimary = !empty($field['flag']['primary']);
             $isAuto = !empty($field['flag']['autoincr']);
@@ -1797,7 +1783,7 @@ class HtmlRenderer {
 
             $readonly = !empty($this->config->getArray('readonly')[$field['name']])
                 || !empty($field['flag']['onUpdate'])
-                || in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung', 'lastChangedUser'], true);
+                || in_array($field['name'], array_merge(FieldHandler::LAST_CHANGED_COLUMNS, ['lastChangedUser']), true);
             $valueH = isset($this->config->getArray('valueH')[$field['name']]);
             $isAuto = !empty($field['flag']['autoincr']);
 
@@ -1895,7 +1881,7 @@ class ActionHandler {
             $lastChangedCol = null;
             $oldLastChanged = null;
             foreach ($fields as $field) {
-                if (in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung'], true)) {
+                if (in_array($field['name'], FieldHandler::LAST_CHANGED_COLUMNS, true)) {
                     $lastChangedCol = $field['name'];
                     $oldLastChanged = $postData[$field['name']] ?? null;
                     break;
@@ -1957,7 +1943,7 @@ class ActionHandler {
             $name = $field['name'];
 
             // Auto-update tracking fields on save
-            if (in_array($name, ['lstChanged', 'lastChanged', 'letzte_aenderung'], true)) {
+            if (in_array($name, FieldHandler::LAST_CHANGED_COLUMNS, true)) {
                 $insertCols[] = "`$name`";
                 $insertPlaceholders[] = "CURRENT_TIMESTAMP";
                 $updateSets[] = "`$name` = CURRENT_TIMESTAMP";
@@ -2166,7 +2152,7 @@ class App {
                                 'binary' => (($val->flags & 128) !== 0),
                             ],
                         ];
-                        if ($lcCol === null && in_array($val->name, ['lastChanged', 'lstChanged', 'letzte_aenderung'], true)) {
+                        if ($lcCol === null && in_array($val->name, FieldHandler::LAST_CHANGED_COLUMNS, true)) {
                             $lcCol = $val->name;
                         }
                     }
@@ -2214,7 +2200,7 @@ class App {
                     $pkVals = [];
                     $primaryEdit = !empty($this->config->get('primaryEdit'));
                     foreach ($fields as $field) {
-                        if (in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung'], true)) {
+                        if (in_array($field['name'], FieldHandler::LAST_CHANGED_COLUMNS, true)) {
                             $lcCol = $field['name'];
                         }
                         if (!empty($field['flag']['primary'])) {
@@ -2500,7 +2486,7 @@ class App {
         $lcIndex = -1;
         foreach ($fields as $idx => $field) {
             if (!empty($field['flag']['primary'])) $pkIndexes[] = $idx;
-            if ($lcIndex === -1 && in_array($field['name'], ['lastChanged', 'lstChanged', 'letzte_aenderung'], true)) $lcIndex = $idx;
+            if ($lcIndex === -1 && in_array($field['name'], FieldHandler::LAST_CHANGED_COLUMNS, true)) $lcIndex = $idx;
         }
 
         if (empty($pkIndexes) || $lcIndex === -1) {
@@ -2569,22 +2555,13 @@ class App {
                     echo "<link rel='stylesheet' href='" . Security::escapeAttr($css) . "'>";
                 }
                 if ($customCss = $this->config->get('custom_css')) {
-                    $cleanCss = (string)$customCss;
-                    do {
-                        $prevCss = $cleanCss;
-                        $cleanCss = (string)preg_replace('/<\/?\s*style\b[^>]*>/i', '', $cleanCss);
-                    } while ($cleanCss !== $prevCss);
-                    $cleanCss = trim($cleanCss);
+                    $cleanCss = Security::stripTagWrapper((string)$customCss, 'style');
                     $strippedCss = function_exists('wp_strip_all_tags') ? wp_strip_all_tags($cleanCss) : (string)preg_replace('/<[^>]*>/', '', $cleanCss);
                     echo "<style class='comyli-custom-css'>\n" . $strippedCss . "\n</style>";
                 }
                 if ($customJs = $this->config->get('custom_js')) {
-                    $cleanJs = (string)$customJs;
-                    do {
-                        $prevJs = $cleanJs;
-                        $cleanJs = (string)preg_replace('/<\/?\s*script\b[^>]*>/i', '', $cleanJs);
-                    } while ($cleanJs !== $prevJs);
-                    echo "<script class='comyli-custom-js'>\n" . trim($cleanJs) . "\n</script>";
+                    $cleanJs = Security::stripTagWrapper((string)$customJs, 'script');
+                    echo "<script class='comyli-custom-js'>\n" . $cleanJs . "\n</script>";
                 }
                 if ($jquery = $this->config->getArray('path')['jquery'] ?? '') {
                     echo "<script src='" . Security::escapeAttr($jquery) . "'></script>";

@@ -170,7 +170,7 @@ class RestApi {
         $config['comyli_id'] = $postId;
         $config['is_wp'] = true;
         $config['prevent_auto_run'] = true;
-        $config['unslash'] = static function($value) {
+        $config['unslash'] = static function (mixed $value): mixed {
             return function_exists('wp_unslash') ? \wp_unslash($value) : stripslashes_deep($value);
         };
         $config['csrf_generator'] = static function(): string {
@@ -251,7 +251,7 @@ class RestApi {
         $_POST = array_merge($_POST, wp_slash($request->get_body_params()));
     }
 
-    public function handleHeartbeat(\WP_REST_Request $request) {
+    public function handleHeartbeat(\WP_REST_Request $request): \WP_REST_Response {
         $config = $this->bootstrapConfig($request);
         if (empty($config)) {
             return new \WP_REST_Response('Forbidden or Invalid Context', 403);
@@ -276,7 +276,7 @@ class RestApi {
         return $response;
     }
 
-    public function handleSyncState(\WP_REST_Request $request) {
+    public function handleSyncState(\WP_REST_Request $request): \WP_REST_Response {
         $config = $this->bootstrapConfig($request);
         if (empty($config)) {
             return new \WP_REST_Response(['error' => 'Forbidden or Invalid Context'], 403);
@@ -305,7 +305,7 @@ class RestApi {
         return new \WP_REST_Response(['error' => 'Ungültige Synchronisierungsantwort.', 'raw' => $output], 500);
     }
 
-    public function handleSave(\WP_REST_Request $request) {
+    public function handleSave(\WP_REST_Request $request): \WP_REST_Response {
         $config = $this->bootstrapConfig($request);
         if (empty($config)) {
             return new \WP_REST_Response('Forbidden or Invalid Context', 403);
@@ -339,7 +339,7 @@ class RestApi {
     /**
      * Persists per-user visually hidden columns scoped to the active table or query context.
      */
-    public function handleSaveUserColumns(\WP_REST_Request $request) {
+    public function handleSaveUserColumns(\WP_REST_Request $request): \WP_REST_Response {
         $ctxToken = (string)$request->get_param('comyli_ctx');
         $ctxData = Shortcode::verifyContext($ctxToken);
         if ($ctxData === null) {
@@ -483,7 +483,7 @@ class RestApi {
      * @param \WP_REST_Request $request
      * @return \WP_REST_Response
      */
-    public function api_execute_query(\WP_REST_Request $request) {
+    public function api_execute_query(\WP_REST_Request $request): \WP_REST_Response {
         $name = preg_replace('/[^a-zA-Z0-9_-]/', '', (string)$request->get_param('name'));
         if (empty($name)) {
             return new \WP_REST_Response(['error' => 'Ungültiger Abfragename.'], 400);
@@ -602,7 +602,7 @@ class RestApi {
      * @param \WP_REST_Request $request
      * @return \WP_REST_Response
      */
-    public function api_handle_table(\WP_REST_Request $request) {
+    public function api_handle_table(\WP_REST_Request $request): \WP_REST_Response {
         $rawName = (string)$request->get_param('name');
         $resolved = $this->resolveConfiguredRestTable($rawName);
         if (!$resolved) {
@@ -771,7 +771,7 @@ class RestApi {
             ? wp_get_current_user()->user_login
             : 'System';
 
-        $normalizeRestVal = static function ($v) {
+        $normalizeRestVal = static function (mixed $v): mixed {
             if ($v === null) {
                 return null;
             }
@@ -788,22 +788,25 @@ class RestApi {
                 return new \WP_REST_Response(['error' => 'Keine Daten übergeben.'], 400);
             }
 
+            $lastChangedCols = \Comyli\Standalone\FieldHandler::LAST_CHANGED_COLUMNS;
+            $auditSkipCols = array_merge($lastChangedCols, ['lastChangedUser']);
+
             // Filter writable submitted fields (enforce visible + not readonly + not forced)
             $writeData = [];
             foreach ($data as $k => $v) {
                 if (!isset($validCols[$k]) || !isset($visibleCols[$k])) {
                     continue;
                 }
-                if (!empty($readonlyCols[$k]) || isset($forcedValues[$k]) || array_key_exists($k, $forcedValuesMap) || in_array($k, ['lastChanged', 'lstChanged', 'letzte_aenderung', 'lastChangedUser'], true)) {
+                if (!empty($readonlyCols[$k]) || isset($forcedValues[$k]) || array_key_exists($k, $forcedValuesMap) || in_array($k, $auditSkipCols, true)) {
                     continue;
                 }
                 $writeData[$k] = $normalizeRestVal($v);
             }
 
-            // Apply insert-only defaults (valueP, e.g. createdUser) when not submitted
+            // Apply insert-only defaults (valueP, e.g. createdUser or '{now}') when not submitted
             foreach ($insertValuesP as $pk => $pv) {
                 if (isset($validCols[$pk]) && (!array_key_exists($pk, $writeData) || $writeData[$pk] === '')) {
-                    $writeData[$pk] = $pv;
+                    $writeData[$pk] = ($pv === '{now}') ? (function_exists('current_time') ? current_time('mysql') : gmdate('Y-m-d H:i:s')) : $pv;
                 }
             }
 
@@ -847,7 +850,7 @@ class RestApi {
                 }
             }
 
-            foreach (['lastChanged', 'lstChanged', 'letzte_aenderung'] as $lcName) {
+            foreach ($lastChangedCols as $lcName) {
                 if (isset($validCols[$lcName])) {
                     $cols[] = "`$lcName`";
                     $placeholders[] = 'CURRENT_TIMESTAMP';
@@ -898,12 +901,15 @@ class RestApi {
                 }
             }
 
+            $lastChangedCols = \Comyli\Standalone\FieldHandler::LAST_CHANGED_COLUMNS;
+            $auditSkipCols = array_merge($lastChangedCols, ['lastChangedUser']);
+
             $writeData = [];
             foreach ($data as $k => $v) {
                 if (!isset($validCols[$k]) || !isset($visibleCols[$k])) {
                     continue;
                 }
-                if (!empty($readonlyCols[$k]) || isset($forcedValues[$k]) || array_key_exists($k, $forcedValuesMap) || in_array($k, ['lastChanged', 'lstChanged', 'letzte_aenderung', 'lastChangedUser'], true)) {
+                if (!empty($readonlyCols[$k]) || isset($forcedValues[$k]) || array_key_exists($k, $forcedValuesMap) || in_array($k, $auditSkipCols, true)) {
                     continue;
                 }
                 $writeData[$k] = $normalizeRestVal($v);
@@ -925,7 +931,7 @@ class RestApi {
                 }
             }
 
-            foreach (['lastChanged', 'lstChanged', 'letzte_aenderung'] as $lcName) {
+            foreach ($lastChangedCols as $lcName) {
                 if (isset($validCols[$lcName]) && !empty($sets)) {
                     $sets[] = "`$lcName` = CURRENT_TIMESTAMP";
                 }
@@ -1014,21 +1020,7 @@ class RestApi {
      * @return array<string, mixed>
      */
     private function loadTableConfigData(\WP_Post $post): array {
-        $data = [];
-        $unser = maybe_unserialize($post->post_content);
-        if (is_array($unser)) {
-            $data = $unser;
-        }
-
-        $meta = get_post_meta($post->ID);
-        foreach ($meta as $k => $v) {
-            if (str_starts_with($k, '_comyli_') && isset($v[0])) {
-                $key = substr($k, 8);
-                $data[$key] = maybe_unserialize($v[0]);
-            }
-        }
-
-        return $data;
+        return ConnectionManager::load_table_post_data($post);
     }
 
     /**
@@ -1159,21 +1151,12 @@ class RestApi {
             ? max(1, absint($request->get_param('limit')))
             : max(1, (int)($existing['limit'] ?? 100));
 
-        $stripWrapper = static function (string $input, string $tag): string {
-            $pattern = '/<\/?\s*' . $tag . '\b[^>]*>/i';
-            do {
-                $prev = $input;
-                $input = (string)preg_replace($pattern, '', $input);
-            } while ($input !== $prev);
-            return trim($input);
-        };
-
         $customCss = $request->has_param('custom_css')
-            ? $stripWrapper((string)$request->get_param('custom_css'), 'style')
+            ? Config::strip_tag_wrapper((string)$request->get_param('custom_css'), 'style')
             : (string)($existing['custom_css'] ?? '');
 
         $customJs = ($request->has_param('custom_js') && current_user_can('unfiltered_html'))
-            ? $stripWrapper((string)$request->get_param('custom_js'), 'script')
+            ? Config::strip_tag_wrapper((string)$request->get_param('custom_js'), 'script')
             : (string)($existing['custom_js'] ?? '');
 
         $advancedConfig = (string)($existing['advanced_config'] ?? '');
@@ -1254,6 +1237,8 @@ class RestApi {
             update_post_meta($id, '_comyli_' . $key, wp_slash($val));
         }
 
+        ConnectionManager::clear_cache();
+
         $updatedPost = get_post($id);
         if (!($updatedPost instanceof \WP_Post)) {
             return new \WP_REST_Response(['error' => 'Fehler beim Laden der aktualisierten Konfiguration.'], 500);
@@ -1276,7 +1261,7 @@ class RestApi {
 
         $data = $this->loadTableConfigData($post);
         $rawTables = (string)($data['tables'] ?? '');
-        $tables = array_values(array_filter(array_map('trim', explode(',', $rawTables)), static fn($t) => $t !== ''));
+        $tables = array_values(array_filter(array_map('trim', explode(',', $rawTables)), static fn(string $t): bool => $t !== ''));
 
         try {
             $mysqli = ConnectionManager::get_connection_for_config($data);

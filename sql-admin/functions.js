@@ -4,6 +4,9 @@ COMYLI.isReady = true;
 (function (window, document, $) {
 	'use strict';
 
+	var LAST_CHANGED_COLS = ['lastChanged', 'lstChanged', 'letzte_aenderung'];
+	var LAST_CHANGED_INPUT_SELECTOR = LAST_CHANGED_COLS.map(function (c) { return 'input[name="' + c + '"]'; }).join(', ');
+
 	function escapeHtml(str) {
 		if (str === null || str === undefined) return '';
 		return String(str)
@@ -272,7 +275,7 @@ COMYLI.isReady = true;
 				var tsParts = response.split('|TS|');
 				toast(escapeHtml(tsParts[0]));
 				if (tsParts.length > 1 && tsParts[1]) {
-					var inputs = form.querySelectorAll('input[name="lastChanged"], input[name="lstChanged"], input[name="letzte_aenderung"]');
+					var inputs = form.querySelectorAll(LAST_CHANGED_INPUT_SELECTOR);
 					inputs.forEach(function (inp) {
 						inp.value = tsParts[1].trim();
 					});
@@ -1388,8 +1391,15 @@ COMYLI.isReady = true;
 
 		if (!COMYLI._toolbarResizeBound) {
 			COMYLI._toolbarResizeBound = true;
+			var toolbarResizeRaf = false;
 			window.addEventListener('resize', function () {
-				document.querySelectorAll('.table.select.comyli').forEach(syncToolbarHeight);
+				if (toolbarResizeRaf) return;
+				toolbarResizeRaf = true;
+				var schedule = window.requestAnimationFrame || function (cb) { return window.setTimeout(cb, 16); };
+				schedule(function () {
+					toolbarResizeRaf = false;
+					document.querySelectorAll('.table.select.comyli').forEach(syncToolbarHeight);
+				});
 			});
 		}
 
@@ -1650,10 +1660,10 @@ COMYLI.isReady = true;
 		var pkParts = [];
 		var lc = '';
 		row.querySelectorAll('input').forEach(function (inp) {
-			if (inp.name.startsWith('prim') && inp.name !== 'primlastChanged' && inp.name !== 'primlstChanged' && inp.name !== 'primletzte_aenderung') {
+			if (inp.name.startsWith('prim') && LAST_CHANGED_COLS.indexOf(inp.name.slice(4)) === -1) {
 				pkParts.push(inp.value);
 			}
-			if (inp.name === 'lastChanged' || inp.name === 'lstChanged' || inp.name === 'letzte_aenderung') {
+			if (LAST_CHANGED_COLS.indexOf(inp.name) !== -1) {
 				lc = String(inp.value || '').replace(/\.\d+$/, '');
 			}
 		});

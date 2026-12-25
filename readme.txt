@@ -4,7 +4,7 @@ Tags: mysql, admin, table, crud, gutenberg
 Requires at least: 6.6
 Requires PHP: 8.0
 Tested up to: 7.2
-Stable tag: 3.8.1
+Stable tag: 3.8.2
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -90,6 +90,13 @@ Note: Placeholders are automatically escaped and quoted as SQL literals where ap
 4. Add tables or queries via Gutenberg blocks, shortcode `[comyli_table query="MyQuery" layout="clean"]`, or in PHP via `echo comyli_render(['query' => 'MyQuery']);`.
 
 == Changelog ==
+
+= 3.8.2 =
+* Fixed (`src/ImportExport.php`): Dry-run imports now record virtual table slugs in Pass 1 to prevent false missing `table_slug` warnings in Pass 2; empty `limit` defaults to `100` instead of `1`; clears `QueryManager` and query count caches after imports.
+* Fixed (`src/QueryScheduler.php`, `src/QueryManager.php`, `ha-comyli.php`): `sync_schedule_meta()` clears stale `META_NEXT_RUN` timestamps when set to `none`; parent `/ha-comyli-archives/` directory now gets `index.php`/`.htaccess` protection; `ensureCronScheduled()` runs only in admin/cron contexts (plus scheduled on plugin activation); explicit HTTP status codes on archive `wp_die()` errors.
+* Fixed (`src/ConfigResolver.php`, `src/ConnectionManager.php`, `src/RestApi.php`, `src/Permissions.php`): Fixed `{current_user_fullname}` comma fallback when first/last name are empty; applied `parse_host_spec()` to local `DB_HOST` fallback; resolved `{now}` in REST `POST` `valueP`; blocked numeric unpublished queries in `Permissions::can_view_query()` and aligned DocBlock; invalidated `ConnectionManager` cache on table saves/updates; added `wp_slash()` on `QueryManager` description/category meta.
+* Improved & Deduplicated: Added `Config::strip_tag_wrapper()`, `Config::scalar_input()`, `ConnectionManager::load_table_post_data()`, `parse_host_spec()`, `open_mysqli_connection()`, `QueryScheduler::compute_next_run()`, `FieldHandler::LAST_CHANGED_COLUMNS`, `FieldHandler::getEnumDefinition()` (reusing cached column metadata), `HtmlRenderer::renderPrimaryHidden()`, and `Security::stripTagWrapper()`; eliminated `get_file_data()` disk I/O in `Assets::getVersion()`, N+1 slug lookups in `ImportExport`, and duplicate `QueryManager::find_query_post()` lookups; throttled `blocks.js` `MutationObserver` and `functions.js` toolbar `resize` listener with `requestAnimationFrame`.
+* Improved: Added full PHP 8.0-compatible type hints across `ha-comyli.php`, `src/`, and `sql-admin/index.php`.
 
 = 3.8.1 =
 * Added: Native JSON Export/Import (`src/ImportExport.php`) under **CoMyLi Tabellen → Import / Export** (`manage_options`) for `comyli` tables and `comyli_query` queries (`schema_version: 1`, pretty-printed `advanced_config`, slug-based `table_slug` linking, WP categories, `schedule_interval`, dry-run preview, `upsert` / `create_only` modes, raw SQL `<`/`>` preservation).

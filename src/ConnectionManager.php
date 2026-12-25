@@ -39,6 +39,88 @@ class ConnectionManager {
     }
 
     /**
+     * Loads and merges serialized post_content fallback with _comyli_* post meta for a comyli post.
+     *
+     * @return array<string, mixed>
+     */
+    public static function load_table_post_data(\WP_Post $post): array {
+        $data = [];
+        $unserialized = maybe_unserialize($post->post_content);
+        if (is_array($unserialized)) {
+            $data = $unserialized;
+        }
+
+        $meta = get_post_meta($post->ID);
+        foreach ($meta as $k => $v) {
+            if (str_starts_with($k, '_comyli_') && isset($v[0])) {
+                $data[substr($k, 8)] = maybe_unserialize($v[0]);
+            }
+        }
+
+        return $data;
+    }
+
+    /**
+     * Parses a MySQL host specification supporting IPv4, IPv6 ([host]:port), host:port, and Unix sockets.
+     *
+     * @return array{host: string, port: int, socket: ?string}
+     */
+    private static function parse_host_spec(string $dbserver): array {
+        $port = 3306;
+        $socket = null;
+        $host = trim($dbserver);
+
+        if (str_starts_with($host, '[')) {
+            if (preg_match('/^\[([^\]]+)\](?::(\d+))?$/', $host, $m)) {
+                $host = $m[1];
+                if (!empty($m[2])) {
+                    $port = (int)$m[2];
+                }
+            }
+        } elseif (str_contains($host, ':/') || str_starts_with($host, '/')) {
+            if (str_starts_with($host, '/')) {
+                $socket = $host;
+                $host = 'localhost';
+            } else {
+                [$host, $socket] = explode(':', $host, 2);
+            }
+        } elseif (substr_count($host, ':') === 1) {
+            [$hostPart, $portPart] = explode(':', $host, 2);
+            if (ctype_digit($portPart)) {
+                $host = $hostPart;
+                $port = (int)$portPart;
+            }
+        }
+
+        return ['host' => $host, 'port' => $port, 'socket' => $socket];
+    }
+
+    /**
+     * Opens a utf8mb4 mysqli connection with unified exception and charset handling.
+     *
+     * @throws \Exception
+     */
+    private static function open_mysqli_connection(string $host, string $user, string $pass, string $db, int $port, ?string $socket, string $errPrefix): \mysqli {
+        try {
+            $mysqli = @new \mysqli($host, $user, $pass, $db, $port, $socket);
+        } catch (\mysqli_sql_exception $e) {
+            throw new \Exception($errPrefix . ': ' . esc_html($e->getMessage()));
+        }
+        if ($mysqli->connect_error) {
+            throw new \Exception($errPrefix . ': ' . esc_html($mysqli->connect_error));
+        }
+
+        @$mysqli->set_charset('utf8mb4');
+        try {
+            @$mysqli->query("SET character_set_results = 'utf8mb4', character_set_client = 'utf8mb4', character_set_connection = 'utf8mb4'");
+        } catch (\mysqli_sql_exception $e) {
+            // Ignore restricted SET variables
+        }
+
+        return $mysqli;
+    }
+
+    /**
      * Resolves configuration and database credentials for a table by its post ID, slug, or table name.
      *
      * @param string|int $tableOrId Table name, post slug, or post ID.
@@ -117,19 +199,7 @@ class ConnectionManager {
         }
 
         // Build config from post_content and post_meta
-        $config = [];
-        $unserialized = maybe_unserialize($post->post_content);
-        if (is_array($unserialized)) {
-            $config = $unserialized;
-        }
-
-        $meta = get_post_meta($post->ID);
-        foreach ($meta as $k => $v) {
-            if (str_starts_with($k, '_comyli_')) {
-                $key = substr($k, 8);
-                $config[$key] = maybe_unserialize($v[0]);
-            }
-        }
+        $config = self::load_table_post_data($post);
 
         $config['comyli_id']   = $post->ID;
         $config['post_title']  = $post->post_title;
@@ -170,20 +240,16 @@ class ConnectionManager {
                 if (isset(self::$connectionCache[$connKey])) {
                     return self::$connectionCache[$connKey];
                 }
-                try {
-                    $mysqli = @new \mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
-                } catch (\mysqli_sql_exception $e) {
-                    throw new \Exception('Lokale WordPress-Datenbankverbindung fehlgeschlagen: ' . esc_html($e->getMessage()));
-                }
-                if ($mysqli->connect_error) {
-                    throw new \Exception('Lokale WordPress-Datenbankverbindung fehlgeschlagen: ' . esc_html($mysqli->connect_error));
-                }
-                @$mysqli->set_charset('utf8mb4');
-                try {
-                    @$mysqli->query("SET character_set_results = 'utf8mb4', character_set_client = 'utf8mb4', character_set_connection = 'utf8mb4'");
-                } catch (\mysqli_sql_exception $e) {
-                    // Ignore restricted SET variables
-                }
+                $localSpec = self::parse_host_spec((string)DB_HOST);
+                $mysqli = self::open_mysqli_connection(
+                    $localSpec['host'],
+                    (string)DB_USER,
+                    (string)DB_PASSWORD,
+                    (string)DB_NAME,
+                    $localSpec['port'],
+                    $localSpec['socket'],
+                    'Lokale WordPress-Datenbankverbindung fehlgeschlagen'
+                );
                 self::$connectionCache[$connKey] = $mysqli;
                 return $mysqli;
             }
@@ -196,51 +262,21 @@ class ConnectionManager {
         $dbpass   = (string)($config['dbpass'] ?? '');
         $db       = (string)($config['db'] ?? '');
 
-        $port = 3306;
-        $socket = null;
-        $host = trim($dbserver);
-        if (str_starts_with($host, '[')) {
-            if (preg_match('/^\[([^\]]+)\](?::(\d+))?$/', $host, $m)) {
-                $host = $m[1];
-                if (!empty($m[2])) {
-                    $port = (int)$m[2];
-                }
-            }
-        } elseif (str_contains($host, ':/') || str_starts_with($host, '/')) {
-            if (str_starts_with($host, '/')) {
-                $socket = $host;
-                $host = 'localhost';
-            } else {
-                [$host, $socket] = explode(':', $host, 2);
-            }
-        } elseif (substr_count($host, ':') === 1) {
-            [$hostPart, $portPart] = explode(':', $host, 2);
-            if (ctype_digit($portPart)) {
-                $host = $hostPart;
-                $port = (int)$portPart;
-            }
-        }
-
-        $connKey = hash('sha256', "$host|$port|" . ($socket ?? '') . "|$dbuser|$db|$dbpass");
+        $spec = self::parse_host_spec($dbserver);
+        $connKey = hash('sha256', "{$spec['host']}|{$spec['port']}|" . ($spec['socket'] ?? '') . "|$dbuser|$db|$dbpass");
         if (isset(self::$connectionCache[$connKey])) {
             return self::$connectionCache[$connKey];
         }
 
-        try {
-            $mysqli = @new \mysqli($host, $dbuser, $dbpass, $db, $port, $socket);
-        } catch (\mysqli_sql_exception $e) {
-            throw new \Exception('Verbindung zur externen Datenbank (' . esc_html($host) . ') fehlgeschlagen: ' . esc_html($e->getMessage()));
-        }
-        if ($mysqli->connect_error) {
-            throw new \Exception('Verbindung zur externen Datenbank (' . esc_html($host) . ') fehlgeschlagen: ' . esc_html($mysqli->connect_error));
-        }
-
-        @$mysqli->set_charset('utf8mb4');
-        try {
-            @$mysqli->query("SET character_set_results = 'utf8mb4', character_set_client = 'utf8mb4', character_set_connection = 'utf8mb4'");
-        } catch (\mysqli_sql_exception $e) {
-            // Ignore restricted SET variables
-        }
+        $mysqli = self::open_mysqli_connection(
+            $spec['host'],
+            $dbuser,
+            $dbpass,
+            $db,
+            $spec['port'],
+            $spec['socket'],
+            'Verbindung zur externen Datenbank (' . esc_html($spec['host']) . ') fehlgeschlagen'
+        );
 
         self::$connectionCache[$connKey] = $mysqli;
         return $mysqli;
@@ -292,24 +328,19 @@ class ConnectionManager {
      * @return array<int, array<string, mixed>>
      */
     public static function get_all_tables_options(): array {
-        $posts = get_posts([
-            'post_type'      => 'comyli',
-            'posts_per_page' => -1,
-            'post_status'    => ['publish', 'draft'],
-            'orderby'        => 'title',
-            'order'          => 'ASC',
-        ]);
+        if (self::$allTablePostsCache === null) {
+            self::$allTablePostsCache = get_posts([
+                'post_type'      => 'comyli',
+                'posts_per_page' => -1,
+                'post_status'    => ['publish', 'draft'],
+                'orderby'        => 'title',
+                'order'          => 'ASC',
+            ]);
+        }
 
         $options = [];
-        foreach ($posts as $p) {
-            $unserialized = maybe_unserialize($p->post_content);
-            $data = is_array($unserialized) ? $unserialized : [];
-            $meta = get_post_meta($p->ID);
-            foreach ($meta as $k => $v) {
-                if (str_starts_with($k, '_comyli_')) {
-                    $data[substr($k, 8)] = maybe_unserialize($v[0]);
-                }
-            }
+        foreach (self::$allTablePostsCache as $p) {
+            $data = self::load_table_post_data($p);
 
             $useWpDb = array_key_exists('use_wp_db', $data)
                 ? (!empty($data['use_wp_db']) && $data['use_wp_db'] !== '0')
