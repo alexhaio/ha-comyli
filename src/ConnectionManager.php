@@ -18,6 +18,14 @@ class ConnectionManager {
     private static ?array $allTablePostsCache = null;
 
     /**
+     * Clears per-request config and table post caches after imports or bulk mutations.
+     */
+    public static function clear_cache(): void {
+        self::$configCache = [];
+        self::$allTablePostsCache = null;
+    }
+
+    /**
      * Checks if a resolved comyli post is accessible to the current user based on post_status.
      */
     private static function canAccessTablePost(\WP_Post $post): bool {

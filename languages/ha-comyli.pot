@@ -2,12 +2,104 @@
 # This file is distributed under the GPL-3.0.
 msgid ""
 msgstr ""
-"Project-Id-Version: CoMyLi - Configurable-MySQL-Light-Interface 3.6.3\n"
+"Project-Id-Version: CoMyLi - Configurable-MySQL-Light-Interface 3.8.1\n"
 "Report-Msgid-Bugs-To: https://github.com/alexhaio/ha-comyli/issues\n"
-"POT-Creation-Date: 2026-11-27 11:51+0100\n"
+"POT-Creation-Date: 2026-12-25 03:15+0100\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Last-Translator: Alexander Hacker <alex@seo-hacker.de>\n"
 "Language-Team: Alexander Hacker <alex@seo-hacker.de>\n"
 "X-Domain: ha-comyli\n"
+
+#: src/ImportExport.php
+msgid "Import / Export"
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Unsupported or missing schema_version (expected %d)."
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Invalid payload: \"tables\" must be an array."
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Invalid payload: \"queries\" must be an array."
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Permission denied."
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Import file exceeds the maximum allowed size (5 MB)."
+msgstr ""
+
+#: src/ImportExport.php
+msgid "File upload failed. Please try again."
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Pasted JSON exceeds the maximum allowed size (5 MB)."
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Please upload a JSON file or paste JSON content."
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Invalid JSON: %s"
+msgstr ""
+
+#: src/ImportExport.php
+msgid "CoMyLi — Import / Export (JSON)"
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Export and import CoMyLi table definitions and SQL queries as portable, Git-friendly JSON. Database passwords and runtime archive logs are never exported."
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Export Configuration"
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Import Configuration"
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Include tables (comyli)"
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Include queries (comyli_query)"
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Include drafts"
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Download JSON Export"
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Run Import"
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Dry run complete:"
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Import complete:"
+msgstr ""
+
+#: src/ImportExport.php
+msgid "Tables: %1$d created, %2$d updated, %3$d skipped | Queries: %4$d created, %5$d updated, %6$d skipped."
+msgstr ""
+
+#: src/ImportExport.php
+msgid "WP-CLI Automation"
+msgstr ""

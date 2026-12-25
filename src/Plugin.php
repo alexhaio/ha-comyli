@@ -18,6 +18,7 @@ class Plugin {
     private Blocks $blocks;
     private QueryManager $queryManager;
     private QueryScheduler $queryScheduler;
+    private ImportExport $importExport;
 
     /**
      * Initializes the plugin components.
@@ -35,6 +36,7 @@ class Plugin {
         $this->blocks = new Blocks($this->config);
         $this->queryManager = new QueryManager($this->config);
         $this->queryScheduler = new QueryScheduler($this->config);
+        $this->importExport = new ImportExport($this->config);
     }
 
     /**
@@ -47,7 +49,12 @@ class Plugin {
         $this->postType->register();
         $this->queryManager->register();
         $this->queryScheduler->register();
+        $this->importExport->register();
         $this->restApi->register();
         $this->blocks->register();
+
+        if (defined('WP_CLI') && \WP_CLI) {
+            \WP_CLI::add_command('comyli', new CliCommand($this->config, $this->importExport));
+        }
     }
 }

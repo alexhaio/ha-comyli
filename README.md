@@ -25,6 +25,7 @@
 11. [Custom CSS, Custom JS & LiveSync](#11-custom-css-custom-js--livesync)
 12. [Erweiterte Tabellen-Konfiguration (JSON) & Spalten-CSS (`data-col`)](#12-erweiterte-tabellen-konfiguration-json--spalten-css-data-col)
 13. [WordPress-Filter & Entwickler-Hooks](#13-wordpress-filter--entwickler-hooks)
+14. [JSON Export / Import (Admin-UI & WP-CLI)](#14-json-export--import-admin-ui--wp-cli)
 
 ---
 
@@ -572,4 +573,38 @@ add_filter('comyli_render_column_status', function (string $cellHtml, $val, arra
     }
     return $cellHtml;
 }, 10, 4);
+```
+
+---
+
+## 14. JSON Export / Import (Admin-UI & WP-CLI)
+
+Ab Version **3.8.1** lassen sich alle `comyli`-Tabellendefinitionen und `comyli_query`-Abfragen als portables, Git-freundliches JSON (`schema_version: 1`) exportieren und idempotent anhand des Slugs (`post_name`) wieder importieren.
+
+### Merkmale & Sicherheit
+* **Keine Zugangsdaten im Export:** `_comyli_dbpass` sowie Laufzeitdaten des `QueryScheduler` (`_comyli_last_run`, `_comyli_next_run`, `_comyli_archives`) werden niemals exportiert. Bestehende Passwörter auf der Zielinstanz bleiben beim Import unverändert erhalten.
+* **Portables Verknüpfungsmodell:** Abfragen verweisen über `table_slug` (statt numerischer Post-IDs) auf ihre zugeordnete Tabelle; WordPress-Kategorien werden anhand ihres Slugs mitgenommen und bei Bedarf angelegt.
+* **Saubere Git-Diffs:** `advanced_config` wird als dekodiertes JSON-Objekt formatiert exportiert; mit `--no-timestamp` entfällt `exported_at`.
+* **SQL-sicherer Import:** Rohes SQL (`<`, `>`, Anführungszeichen) wird direkt gespeichert, ohne durch `wp_kses_post` verfälscht zu werden.
+
+### Admin-UI
+Unter **CoMyLi Tabellen → Import / Export** (`manage_options`):
+* **Export:** Tabellen / Abfragen / Entwürfe auswählen, optional nach Slug-Präfix filtern und als JSON-Datei herunterladen.
+* **Import:** Datei-Upload (max. 5 MB) oder direktes JSON einfügen, Konfliktmodus (`upsert` oder `create_only`) und optionale Vorschau (`Dry run`).
+
+### WP-CLI
+
+```bash
+# Vollständiger, deterministischer Seed-Export für Git
+wp comyli export comyli-seed.json --no-timestamp
+
+# Teil-Export nach Typ oder Slug-Präfix (oder stdout via "-")
+wp comyli export --type=queries --slug-prefix=mig_ --no-timestamp
+
+# Vorschau ohne Datenbankänderungen
+wp comyli import comyli-seed.json --dry-run
+
+# Idempotenter Import (Upsert oder nur neue Slugs anlegen)
+wp comyli import comyli-seed.json --mode=upsert
+wp comyli import comyli-seed.json --mode=create_only
 ```

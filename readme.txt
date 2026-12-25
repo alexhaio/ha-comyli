@@ -4,7 +4,7 @@ Tags: mysql, admin, table, crud, gutenberg
 Requires at least: 6.6
 Requires PHP: 8.0
 Tested up to: 7.2
-Stable tag: 3.8.0
+Stable tag: 3.8.1
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -29,6 +29,7 @@ CoMyLi (Configurable MySQL Light Interface) transforms MySQL databases and SQL q
 * **Custom Column Renderers:** Powerful hook system (`apply_filters('comyli_render_cell')` and `apply_filters('comyli_render_column_{name}')`).
 * **LiveSync (Auto / An / Aus):** Real-time optimistic concurrency synchronization with multi-user collision protection.
 * **Declarative JSON Table Configuration (ConfigResolver):** Define column defaults, forced audit values, dynamic token replacements, foreign keys, role-based access rules, and data-col CSS styling via clean JSON in the WordPress backend without eval().
+* **JSON Export / Import (Admin UI & WP-CLI):** Portable, Git-friendly JSON seed export and idempotent slug-based import (`wp comyli export` / `wp comyli import`) for tables (`comyli`) and queries (`comyli_query`) without exporting database passwords.
 * **Auto-Updates via GitHub:** Native integration with Plugin-Update-Checker (PUC v5).
 
 = Gutenberg Blocks =
@@ -89,6 +90,12 @@ Note: Placeholders are automatically escaped and quoted as SQL literals where ap
 4. Add tables or queries via Gutenberg blocks, shortcode `[comyli_table query="MyQuery" layout="clean"]`, or in PHP via `echo comyli_render(['query' => 'MyQuery']);`.
 
 == Changelog ==
+
+= 3.8.1 =
+* Added: Native JSON Export/Import (`src/ImportExport.php`) under **CoMyLi Tabellen → Import / Export** (`manage_options`) for `comyli` tables and `comyli_query` queries (`schema_version: 1`, pretty-printed `advanced_config`, slug-based `table_slug` linking, WP categories, `schedule_interval`, dry-run preview, `upsert` / `create_only` modes, raw SQL `<`/`>` preservation).
+* Added: WP-CLI commands (`src/CliCommand.php`): `wp comyli export` (`--type`, `--slug-prefix`, `--table-slugs`, `--query-slugs`, `--include-drafts`, `--no-timestamp`, stdout `-`) and `wp comyli import` (`--mode=upsert|create_only`, `--type`, `--dry-run`, stdin `-`).
+* Security: `_comyli_dbpass` credentials and runtime archive logs are never exported, and existing database passwords on the target site are always preserved during imports.
+* Added: `ConnectionManager::clear_cache()` to reset per-request caches immediately after bulk imports.
 
 = 3.8.0 =
 * Added: Auto-discovery of SQL foreign key constraints via `INFORMATION_SCHEMA.KEY_COLUMN_USAGE` (`addConstraints()`) with configurable `$config['foreignKey']['display'][$refTable]` and automatic display column detection (`nachname`+`vorname`, `bezeichnung`, `name`, `titel`, `grund`, etc.).
